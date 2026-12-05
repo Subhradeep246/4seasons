@@ -1,51 +1,55 @@
-# Forma — Climate Retrofit Studio
+# Forma — The Retrofit Atlas
 
-An interactive architectural workspace for exploring existing-building retrofits. Built for the 4seasons project with React, TypeScript, Three.js, and deck.gl.
+A map-first architectural workspace for exploring existing-building upgrades. Full-screen NYC building geometry, floating translucent controls, and a selected-building inspection model with selectable components.
 
 ## Run
 
-Requires Node 22.12+ (tested with Node 24).
+Node 22.12+ (tested with Node 24).
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite. No backend or API key is required for the concept workspace.
+The building atlas works without an API key. Its 44,503-building Manhattan-focused snapshot is served locally from `public/data/nyc-buildings.geojson` (18.8 MB uncompressed). MapLibre processes it in a bundled web worker. OpenStreetMap base tiles load as the map is explored; they are not bulk-downloaded or packaged.
 
-## Experience
+## Explore
 
-- Explore the neighborhood, click the building to isolate it, and orbit/zoom the camera.
-- Select individual windows, facade elevations, roof, boiler, cooling, doors, and foundation. Use Multi-select or Shift/Ctrl-click to combine components. Sidebar groups select all components of that type.
-- Expand the building envelope with Exploded view. Heat loss colors are illustrative categories, not a thermal-camera measurement.
-- Edit condition and age, change climate presets and energy prices, and compare Essential, Climate fit, and Deep retrofit packages.
-- Simulate the combined package, preview selected upgrades, save scenarios locally, and export complete assumptions/results as JSON.
-- Responsive mobile workspace, with the component navigation accessible through the sidebar toggle.
+- Click an extruded building or search a NYC address to open its inspection model.
+- The model follows that record's real footprint, orientation, courtyard holes, and recorded roof height. It is no longer a shared generic box.
+- Select individual facade segments, windows, roof, entry, foundation, and assumed systems. Single selection, multi-select, groups, expanded envelope, camera orbit/reset, and illustrative heat-loss colors are available.
+- Adjust inferred facade appearance, component condition, climate and energy tariffs. Compare three intervention strategies and combined whole-building estimates.
+- Save scenarios on the device or export the selected building, source geometry, assumptions, and calculated results as JSON.
+- Use Google 3D for optional photorealistic geographic context. A click resolves the actual NYC footprint under the clicked point; points in roads or courtyards do not silently substitute a generic building.
 
-## Google Maps and demo keys
+## Geometry versus inference
 
-The default renderer uses Google's **Maps JavaScript API / maps3d**, supported by [Google Maps demo keys](https://developers.google.com/maps/demo-key). Click Map settings to paste or replace a browser key for the current session. Pasted keys remain in memory and are never written to local storage. Alternatively:
+The atlas uses the NYC DOITT building-footprint snapshot published by [The Skyline Project](https://the-skyline-project.vercel.app/nyc.html), sourced from [NYC Open Data](https://data.cityofnewyork.us/d/5zhs-2jue). The source snapshot contains rounded geographic coordinates, height in feet, BIN, and a recorded year. Feet convert to meters for both map and model. Google roof clicks use a 1.5 m boundary tolerance for the rounded source coordinates, while courtyard interiors stay excluded. Recorded year can reflect source inconsistencies or renovations; it is not independently verified construction history.
+
+Real geometry: selected footprint and its holes, orientation, and recorded single roof height. Areas are computed in local metric coordinates.
+
+Inferred: floors (3.3 m per floor), facade materials, windows, condition, entrances, system types, and rooftop equipment. Roof equipment is placed on an interior roof point rather than in courtyard holes. Very large buildings use sampled window columns for responsive picking, while preserving the estimated floor rows. Appearance controls change visualization only. Detailed setbacks, ornate facades, textures of the actual property, and internal BIM are unavailable in the footprint snapshot. This is a footprint-matched approximation, not a surveyed or photo-reconstructed digital twin.
+
+## Google Maps
+
+The default Google renderer uses the Maps JavaScript API `maps3d` library, compatible with [Google Maps demo keys](https://developers.google.com/maps/demo-key). Map settings supports replacing a key in memory without persisting it. For a configured build:
 
 ```sh
 cp .env.example .env.local
-# Set VITE_GOOGLE_MAPS_API_KEY in .env.local, then restart Vite.
+# Set VITE_GOOGLE_MAPS_API_KEY, then restart/rebuild.
 ```
 
-For the default renderer, use a Maps demo key or a standard key with **Maps JavaScript API** enabled. Demo keys have daily quotas and are intended for prototyping; upgrade the Google project for production use. The optional **Direct 3D Tiles** renderer retains the BlindSpotNYC integration and requires **Map Tiles API** access with billing. These are separate services: a valid demo key can render JavaScript 3D while returning 403 for direct tile requests. Frontend keys are visible to browsers by design; restrict them to your app. Production environment variables are read at build time. The local `.env.local` and compiled `dist/` are ignored by Git.
+`.env.local` and compiled `dist/` are ignored by Git. Browser keys are visible to browsers by design and should be restricted to the app's domain. Demo keys have quotas and are for prototyping. The optional Direct 3D Tiles renderer requires separate Map Tiles API access and billing.
 
-Google photorealistic 3D maps provide geographic context. Clicking a map location links it to the concept inspection model. It does **not** extract the photographed building's BIM, construction materials, component conditions, or internal systems. Those require survey/BIM and energy data. Google's own renderer displays provider attribution and controls. Each JavaScript map runs in a same-origin iframe so replacing a key starts a clean Google runtime. Messages validate both frame source and origin; the key is not included in the iframe URL.
+Each Maps JavaScript runtime lives in a same-origin iframe, with origin/source validation on messages. Keys are not placed in the iframe URL or local storage. Google's own renderer retains provider attribution.
 
-## Source attribution
+The original direct tile-loading and gesture helpers are adapted from [7dracoder/BlindSpotNYC](https://github.com/7dracoder/BlindSpotNYC). Its risk, voice, finance, and backend features are excluded. The Atlas interface and selectable building model are newly authored, inspired by the requested Skyline reference. MapLibre and OpenStreetMap attribution remains visible.
 
-Reuses only the map/rendering foundation from [7dracoder/BlindSpotNYC](https://github.com/7dracoder/BlindSpotNYC): `createGoogleTileFetch`, the map zoom gesture guard, and the deck.gl `Tile3DLayer` loading and provider attribution pattern. Unrelated risk, voice, finance, and backend code is excluded. The source repository has no bundled component-level structure; the selectable concept model is newly authored.
+## Calculations
 
-## What is calculated
+`src/simulation.ts` recalculates combined envelope UA and annual degree-day heating/cooling loads. Selected-building floor area scales internal gains, infiltration and plant size; roof area scales assumed PV. Equipment efficiencies/COP, tariffs and operational-carbon factors are explicit assumptions. Non-energy resilience work has no fabricated utility savings or energy payback.
 
-`src/simulation.ts` is the pure calculation engine. The app exposes its assumptions under Methodology and in every export.
-
-The model recalculates combined envelope UA and annual degree-day heating/cooling loads, then accounts for boiler efficiency, heat-pump/cooling COP, assumed PV, fuel tariffs, and operational emissions factors. It calculates installed cost and simple payback. An empty retrofit equals the baseline. Non-energy foundation protection does not invent utility savings. Strategies use transparent rules and offered options; they are not market-wide cost optimization.
-
-Conditions, material specifications, unit prices, and climate degree-days are **illustrative editable assumptions**. This is not an engineering-validated digital twin, survey, energy audit, contractor quote, hourly weather simulation, structural/flood/CFD solver, or embodied-carbon assessment. Age is recorded for planning; condition drives the thermal/cost model. Incentives, maintenance, finance, inflation, occupancy calibration, moisture, and grid-hour effects are excluded.
+Essential selects the cheapest offered intervention; Climate fit follows condition/exposure rules; Deep retrofit selects higher-performance options. Prices are indicative assumptions, not contractor bids or market-wide optimization. Payback excludes finance, maintenance, incentives, inflation and embodied carbon. No hourly weather, CFD, flood-loss, moisture, structural or engineering validation is performed. Source data, editable conditions, and simulation estimates remain distinct.
 
 ## Verification
 
@@ -56,6 +60,6 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-End-to-end coverage includes real canvas pointer picking, isolation, group and multiple selection, condition editing, exploded/heat-loss views, scenario comparison, climate sensitivity, save/reload, export download, map setup, mobile overflow, Google authorization errors, key replacement, frame-message origin/source checking, and map-location handoff. Deterministic Google SDK tests use a stub; `node tests/live-google.mjs` separately verifies a real configured key against a running local preview and captures a screenshot. Live Maps JavaScript 3D loading was verified with the supplied demo key; that key did not authorize the optional direct Map Tiles API.
+Tests cover geometry identity and height conversion, courtyard preservation, roof-equipment placement, changing component quantities, geometry-scaled energy estimates, combined upgrades, Google key scoping/errors/replacement, real map canvas picking, real component picking, translucent full-screen layout, scenario save/reload/export, climate sensitivity and mobile overflow.
 
-Build output is `dist/`, suitable for static hosting. `.openai/hosting.json` contains the private Sites project identity; the GitHub source also runs independently of Sites.
+For live Google verification against a running preview with a configured key: `node tests/live-google.mjs`. It makes real Google requests and saves a screenshot; deterministic Google tests use a stub SDK. Build output is `dist/` for static hosting, and `.openai/hosting.json` retains the private Sites project identity. GitHub source runs independently of Sites.

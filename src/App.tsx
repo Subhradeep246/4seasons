@@ -1,73 +1,99 @@
 import {
   Component as ReactComponent,
-  lazy,
   Suspense,
+  lazy,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
-import type { ReactNode } from "react";
-import type { GoogleRenderer } from "./components/GoogleContext";
 import {
-  ArrowUpRight,
   Box,
   Layers3,
-  Leaf,
   MapPin,
+  Search,
+  X,
   ChevronDown,
   ChevronRight,
+  ArrowUpRight,
+  Settings2,
+  Bookmark,
+  Download,
   Check,
-  Plus,
-  Minus,
-  RotateCcw,
-  Maximize2,
   MousePointer2,
   SquareStack,
-  Sun,
-  Wind,
-  Droplets,
-  Settings2,
-  X,
-  Download,
-  Bookmark,
-  Move3D,
-  SlidersHorizontal,
-  CircleHelp,
-  ScanLine,
-  Building2,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Search,
-  Sparkles,
   ThermometerSun,
-  Wallet,
+  Wind,
+  Sun,
+  Leaf,
   Zap,
+  Wallet,
+  RotateCcw,
+  Maximize2,
+  Building2,
   ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Compass,
+  Globe2,
 } from "lucide-react";
 import BuildingScene from "./components/BuildingScene";
 import {
-  initialComponents,
-  groups,
-  defaults,
-  climates,
-  specification,
-  option,
+  createBuildingModel,
+  findBuilding,
+  loadAtlas,
+  type BuildingModel,
+  type Footprint,
+} from "./lib/buildings";
+import {
   calculate,
+  climates,
+  defaults,
   evaluate,
+  groups,
   makePlan,
   money,
+  option,
+  specification,
+  type Component,
+  type Settings,
+  type Climate,
+  type Policy,
 } from "./simulation";
-import type { Component, Settings, Climate, Policy } from "./simulation";
+import type { GoogleRenderer } from "./components/GoogleContext";
+const AtlasMap = lazy(() => import("./components/AtlasMap"));
 const GoogleContext = lazy(() => import("./components/GoogleContext"));
 type Saved = {
+  appearance?: BuildingModel["material"];
   name: string;
   date: string;
+  feature: Footprint;
   components: Component[];
   settings: Settings;
   selected: string[];
   policy: Policy;
 };
+type SearchResult = {
+  label: string;
+  coordinates: [number, number];
+  bin?: string;
+};
+const strategies: { id: Policy; name: string; tag: string }[] = [
+  { id: "essential", name: "Essential", tag: "Lowest upfront cost" },
+  { id: "balanced", name: "Climate fit", tag: "Condition + climate" },
+  { id: "performance", name: "Deep retrofit", tag: "Higher efficiency" },
+];
+function readSaved(): Saved[] {
+  try {
+    const items = JSON.parse(
+      localStorage.getItem("forma-scenarios-v2") || "[]",
+    );
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
+}
 class SceneBoundary extends ReactComponent<
   { children: ReactNode },
   { failed: boolean }
@@ -79,204 +105,184 @@ class SceneBoundary extends ReactComponent<
   render() {
     return this.state.failed ? (
       <div className="map-message">
-        The 3D renderer could not start. Enable hardware acceleration and
-        reload. Component selection and the simulator remain available in the
-        panels.
+        The renderer could not start. Enable hardware acceleration and reload.
+        Your building selections and calculations remain available.
       </div>
     ) : (
       this.props.children
     );
   }
 }
-const policies: {
-  id: Policy;
-  name: string;
-  tag: string;
-  description: string;
-}[] = [
-  {
-    id: "essential",
-    name: "Essential",
-    tag: "Lowest upfront cost",
-    description: "Repair, seal, and improve what is already there.",
-  },
-  {
-    id: "balanced",
-    name: "Climate fit",
-    tag: "Condition + climate",
-    description: "Targeted replacements for poor condition and exposure.",
-  },
-  {
-    id: "performance",
-    name: "Deep retrofit",
-    tag: "Highest efficiency",
-    description: "High-performance envelope and electric systems.",
-  },
-];
-function loadSaved(): Saved[] {
-  try {
-    return JSON.parse(localStorage.getItem("forma-scenarios") || "[]");
-  } catch {
-    return [];
-  }
-}
 export default function App() {
-  const [focused, setFocused] = useState(false),
-    [components, setComponents] = useState(initialComponents),
+  const [model, setModel] = useState<BuildingModel | null>(null),
+    [components, setComponents] = useState<Component[]>([]),
     [selected, setSelected] = useState<string[]>([]),
+    [view, setView] = useState<"map" | "inspect">("map"),
+    [mapMode, setMapMode] = useState<"atlas" | "google">("atlas"),
+    [flyTo, setFlyTo] = useState<[number, number]>(),
+    [atlasCount, setAtlasCount] = useState(0),
     [multi, setMulti] = useState(false),
     [explode, setExplode] = useState(false),
     [thermal, setThermal] = useState(false),
+    [reset, setReset] = useState(0),
     [settings, setSettings] = useState<Settings>(defaults),
     [policy, setPolicy] = useState<Policy>("balanced"),
     [simulated, setSimulated] = useState(false),
-    [preview, setPreview] = useState(false),
+    [preview, setPreview] = useState(true),
     [modal, setModal] = useState<
-      "climate" | "maps" | "method" | "scenarios" | null
+      "maps" | "climate" | "method" | "scenarios" | null
     >(null),
-    [saved, setSaved] = useState<Saved[]>(loadSaved),
-    [toast, setToast] = useState(""),
-    [query, setQuery] = useState(""),
-    [reset, setReset] = useState(0),
-    [zoom, setZoom] = useState(1),
-    [collapsed, setCollapsed] = useState(false),
-    [map, setMap] = useState(false),
     [apiKey, setApiKey] = useState(
       import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "",
     ),
     [keyDraft, setKeyDraft] = useState(""),
-    [googleRenderer, setGoogleRenderer] =
-      useState<GoogleRenderer>("javascript"),
-    [location, setLocation] = useState<[number, number] | null>(null);
+    [renderer, setRenderer] = useState<GoogleRenderer>("javascript"),
+    [query, setQuery] = useState(""),
+    [results, setResults] = useState<SearchResult[]>([]),
+    [searching, setSearching] = useState(false),
+    [saved, setSaved] = useState<Saved[]>(readSaved),
+    [toast, setToast] = useState(""),
+    [mobilePanel, setMobilePanel] = useState<"building" | "retrofit" | null>(
+      "building",
+    );
+  const request = useRef(0),
+    notifyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
+    dialog = useRef<HTMLElement>(null);
   const chosen = components.filter((c) => selected.includes(c.id)),
     plan = useMemo(
       () => makePlan(components, selected, policy, settings),
       [components, selected, policy, settings],
     ),
-    result = evaluate(components, settings, simulated ? plan : {}),
-    baseline = calculate(components, settings);
-  const dialogRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!modal) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const dialog = dialogRef.current;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    dialog?.querySelector<HTMLElement>("button")?.focus();
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setModal(null);
-      if (e.key === "Tab" && dialog) {
-        const nodes = [
-          ...dialog.querySelectorAll<HTMLElement>(
-            "button:not([disabled]),input,select,a[href]",
-          ),
-        ].filter((n) => n.getClientRects().length);
-        const first = nodes[0],
-          last = nodes[nodes.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last?.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first?.focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", handler);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      document.removeEventListener("keydown", handler);
-      previous?.focus();
-    };
-  }, [modal]);
-  const avg = chosen.length
-    ? Math.round(chosen.reduce((a, c) => a + c.condition, 0) / chosen.length)
-    : 0;
-  function notify(message: string) {
-    setToast(message);
-    window.setTimeout(() => setToast(""), 3600);
+    impact = useMemo(
+      () => evaluate(components, settings, simulated ? plan : {}),
+      [components, settings, simulated, plan],
+    ),
+    avg = chosen.length
+      ? Math.round(chosen.reduce((n, c) => n + c.condition, 0) / chosen.length)
+      : 0;
+  function notify(text: string) {
+    clearTimeout(notifyTimer.current);
+    setToast(text);
+    notifyTimer.current = setTimeout(() => setToast(""), 4500);
   }
   function invalidate() {
     setSimulated(false);
-    setPreview(false);
+  }
+  function selectBuilding(feature: Footprint, name?: string) {
+    request.current++;
+    const next = createBuildingModel(feature, name);
+    setModel(next);
+    setComponents(next.components);
+    setSelected([]);
+    setFlyTo(next.center);
+    setView("inspect");
+    setExplode(false);
+    setThermal(false);
+    setSimulated(false);
+    setReset((r) => r + 1);
+    setMobilePanel("building");
+    setQuery("");
+    setResults([]);
+  }
+  async function selectAt(
+    lat: number,
+    lng: number,
+    bin?: string,
+    name?: string,
+  ) {
+    const token = ++request.current;
+    try {
+      const data = await loadAtlas();
+      if (token !== request.current) return;
+      const found = findBuilding(data, lng, lat, bin);
+      if (found) selectBuilding(found, name);
+      else
+        notify(
+          "Click directly on a Manhattan building roof. No footprint was found at this point.",
+        );
+    } catch {
+      notify("NYC building geometry could not load. Please retry.");
+    }
+  }
+  async function example() {
+    try {
+      const data = await loadAtlas();
+      const building =
+        data.features.find((f) => String(f.properties.bin) === "1033197") ||
+        findBuilding(data, -73.9857, 40.7484) ||
+        data.features.find((f) => f.properties.h > 70 && f.properties.h < 130);
+      if (building)
+        selectBuilding(
+          building,
+          String(building.properties.bin) === "1033197"
+            ? "The Belnord · 225 W 86th St"
+            : undefined,
+        );
+    } catch {
+      notify("Building geometry could not load. Please retry.");
+    }
   }
   function pick(id: string, modifier = false) {
-    setFocused(true);
     invalidate();
     setSelected((s) =>
       multi || modifier
         ? s.includes(id)
-          ? s.filter((x) => x !== id)
+          ? s.filter((v) => v !== id)
           : [...s, id]
         : s.length === 1 && s[0] === id
           ? []
           : [id],
     );
+    setMobilePanel("retrofit");
   }
-  function pickGroup(kind: Component["kind"]) {
+  function groupPick(kind: Component["kind"]) {
     const ids = components.filter((c) => c.kind === kind).map((c) => c.id);
-    setFocused(true);
     invalidate();
     setSelected((s) =>
       ids.every((id) => s.includes(id))
-        ? s.filter((x) => !ids.includes(x))
+        ? s.filter((id) => !ids.includes(id))
         : multi
           ? [...new Set([...s, ...ids])]
           : ids,
     );
+    setMobilePanel("retrofit");
   }
-  function patch(values: Partial<Component>) {
-    setComponents((cs) =>
-      cs.map((c) => (selected.includes(c.id) ? { ...c, ...values } : c)),
+  function patchComponent(value: Partial<Component>) {
+    invalidate();
+    setComponents((list) =>
+      list.map((c) => (selected.includes(c.id) ? { ...c, ...value } : c)),
     );
-    invalidate();
   }
-  function patchSettings(values: Partial<Settings>) {
-    setSettings((s) => ({ ...s, ...values }));
+  function patchSettings(value: Partial<Settings>) {
     invalidate();
-  }
-  function save() {
-    const record: Saved = {
-      name: `${policies.find((p) => p.id === policy)!.name} · ${selected.length} components`,
-      date: new Date().toLocaleString(),
-      components,
-      settings,
-      selected,
-      policy,
-    };
-    const next = [record, ...saved].slice(0, 12);
-    try {
-      localStorage.setItem("forma-scenarios", JSON.stringify(next));
-      setSaved(next);
-      notify("Scenario saved on this device");
-    } catch {
-      notify("Device storage is unavailable. Use Export instead.");
-    }
+    setSettings((s) => ({ ...s, ...value }));
   }
   function exportReport() {
+    if (!model) return;
     const blob = new Blob(
       [
         JSON.stringify(
           {
-            project: "Forma concept building",
-            location,
-            model:
-              "Illustrative whole-building degree-day model; not an engineering audit",
+            project: "Forma building retrofit",
+            building: {
+              name: model.name,
+              appearance: model.material,
+              bin: model.bin,
+              feature: model.feature,
+              heightM: model.height,
+              footprintAreaM2: model.area,
+              estimatedFloors: model.floors,
+            },
+            geometrySource:
+              "NYC DOITT footprints via The Skyline Project snapshot",
+            assumptions:
+              "Floor count, openings, materials and conditions are inferred/editable; not surveyed. No detailed BIM or roof setback data.",
             settings,
             components,
             selected,
             policy,
             upgrades: simulated ? plan : {},
-            results: result,
-            assumptions: {
-              floorAreaM2: 960,
-              gasCarbonKgPerKWh: 0.181,
-              electricCarbonKgPerKWh: 0.23,
-              climateData:
-                "Editable illustrative degree-day presets; not live weather",
-              costs:
-                "Illustrative installed unit costs; no incentives, financing, tax, or contingency",
-            },
+            results: impact,
           },
           null,
           2,
@@ -284,20 +290,120 @@ export default function App() {
       ],
       { type: "application/json" },
     );
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "forma-retrofit-scenario.json";
+    const url = URL.createObjectURL(blob),
+      a = document.createElement("a");
+    a.href = url;
+    a.download = `forma-${model.bin}-retrofit.json`;
     a.click();
-    URL.revokeObjectURL(a.href);
-    notify("Scenario exported");
+    URL.revokeObjectURL(url);
+    notify("Building scenario exported");
   }
-  const groupIcon = (kind: string) =>
+  function saveScenario() {
+    if (!model) return;
+    const item: Saved = {
+      appearance: model.material,
+      name: model.name,
+      date: new Date().toLocaleString(),
+      feature: model.feature,
+      components,
+      settings,
+      selected,
+      policy,
+    };
+    const next = [item, ...saved].slice(0, 12);
+    try {
+      localStorage.setItem("forma-scenarios-v2", JSON.stringify(next));
+      setSaved(next);
+      notify("Scenario saved on this device");
+    } catch {
+      notify("Device storage is unavailable. Use Export instead.");
+    }
+  }
+  useEffect(() => {
+    if (query.trim().length < 3) {
+      setResults([]);
+      setSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        const url = new URL("https://geosearch.planninglabs.nyc/v2/search");
+        url.search = new URLSearchParams({
+          text: query,
+          "focus.point.lat": "40.7484",
+          "focus.point.lon": "-73.9857",
+          "boundary.rect.min_lat": "40.68",
+          "boundary.rect.max_lat": "40.89",
+          "boundary.rect.min_lon": "-74.03",
+          "boundary.rect.max_lon": "-73.9",
+          size: "5",
+        }).toString();
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (!controller.signal.aborted)
+          setResults(
+            (data.features || []).map((f: any) => ({
+              label: f.properties.label || f.properties.name,
+              coordinates: f.geometry.coordinates,
+              bin: f.properties.addendum?.pad?.bin?.toString(),
+            })),
+          );
+      } catch {
+        if (!controller.signal.aborted) {
+          setResults([]);
+          notify(
+            "Address search is unavailable. You can still click any building on the map.",
+          );
+        }
+      } finally {
+        if (!controller.signal.aborted) setSearching(false);
+      }
+    }, 350);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
+  useEffect(() => {
+    if (!modal) return;
+    const prev = document.activeElement as HTMLElement | null,
+      overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    dialog.current?.querySelector<HTMLElement>("button")?.focus();
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setModal(null);
+      if (event.key === "Tab") {
+        const items = [
+          ...(dialog.current?.querySelectorAll<HTMLElement>(
+            "button:not([disabled]),input,select,a[href]",
+          ) || []),
+        ].filter((n) => n.getClientRects().length);
+        if (event.shiftKey && document.activeElement === items[0]) {
+          event.preventDefault();
+          items.at(-1)?.focus();
+        } else if (!event.shiftKey && document.activeElement === items.at(-1)) {
+          event.preventDefault();
+          items[0]?.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", key);
+    return () => {
+      document.body.style.overflow = overflow;
+      document.removeEventListener("keydown", key);
+      prev?.focus();
+    };
+  }, [modal]);
+  const icon = (kind: string) =>
     kind === "roof"
       ? Layers3
       : kind === "wall"
         ? Box
         : kind === "window"
-          ? ScanLine
+          ? SquareStack
           : kind === "heating"
             ? ThermometerSun
             : kind === "cooling"
@@ -306,785 +412,762 @@ export default function App() {
                 ? ShieldCheck
                 : Building2;
   return (
-    <div className="app">
-      <aside className={`sidebar ${collapsed ? "collapsed" : ""}`}>
+    <div
+      className={`atlas-app ${view === "inspect" ? "is-inspecting" : ""}`}
+      data-mobile-panel={mobilePanel || "none"}
+    >
+      <div
+        className={`map-layer ${mapMode === "google" && view === "map" ? "map-concealed" : ""}`}
+      >
+        <SceneBoundary>
+          <Suspense
+            fallback={<div className="map-loading">Preparing the city…</div>}
+          >
+            <AtlasMap
+              onSelect={selectBuilding}
+              selectedBin={model?.bin}
+              flyTo={flyTo}
+              onReady={setAtlasCount}
+            />
+          </Suspense>
+        </SceneBoundary>
+      </div>
+      {mapMode === "google" && view === "map" && (
+        <div className="map-layer google-layer">
+          <Suspense
+            fallback={<div className="map-loading">Connecting Google 3D…</div>}
+          >
+            <GoogleContext
+              apiKey={apiKey}
+              renderer={renderer}
+              onInspect={(lat, lng) => selectAt(lat, lng)}
+            />
+          </Suspense>
+        </div>
+      )}
+      {view === "inspect" && model && (
+        <div
+          className="inspection-stage"
+          data-building-bin={model.bin}
+          data-building-height={model.height.toFixed(2)}
+          data-building-edges={model.edges.length}
+        >
+          <SceneBoundary>
+            <BuildingScene
+              model={model}
+              selected={selected}
+              onSelect={pick}
+              explode={explode}
+              thermal={thermal}
+              plan={simulated && preview ? plan : {}}
+              reset={reset}
+            />
+          </SceneBoundary>
+        </div>
+      )}
+      <div className="map-vignette" />
+      <header className="floating-header">
         <a
           className="brand"
           href="#"
           onClick={(e) => {
             e.preventDefault();
-            setFocused(false);
-            setMap(false);
+            setView("map");
           }}
         >
-          <span className="brand-mark">
-            <Box size={26} strokeWidth={1.5} />
-          </span>
+          <Box size={28} strokeWidth={1.4} />
           <span>
             forma<span className="brand-period">.</span>
+            <small>THE RETROFIT ATLAS</small>
           </span>
-          <span className="studio-label">STUDIO</span>
         </a>
-        <div className="workspace-label">YOUR WORKSPACE</div>
-        <button
-          className="project-switch"
-          onClick={() => setModal("scenarios")}
-        >
-          <span className="project-icon">
-            <Building2 size={19} />
-          </span>
-          <span>
-            Climate retrofit<small>Concept project / 001</small>
-          </span>
-          <ChevronDown size={15} />
-        </button>
-        <div className="sidebar-rule" />
-        <div className="section-title">
-          <span>BUILDING COMPONENTS</span>
-          <span>{components.length}</span>
-        </div>
-        <div className="component-search">
-          <Search size={15} />
+        <div className="address-search glass">
+          <Search size={18} />
           <input
-            aria-label="Filter components"
-            placeholder="Find a component…"
+            aria-label="Search NYC address"
+            placeholder="Find a New York address or landmark…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <span>⌕</span>
-        </div>
-        <div className="component-groups">
-          {groups
-            .filter((g) => g.name.toLowerCase().includes(query.toLowerCase()))
-            .map((g) => {
-              const subset = components.filter((c) => c.kind === g.kind),
-                count = subset.filter((c) => selected.includes(c.id)).length,
-                Icon = groupIcon(g.kind);
-              return (
-                <button
-                  key={g.kind}
-                  className={`component-group ${count ? "active" : ""}`}
-                  aria-pressed={count === subset.length}
-                  onClick={() => pickGroup(g.kind)}
-                >
-                  <Icon size={19} />
-                  <span>
-                    {g.name}
-                    <small>{g.description}</small>
-                  </span>
-                  <span className={`checkbox ${count ? "checked" : ""}`}>
-                    {count > 0 ? <Check size={12} /> : null}
-                  </span>
-                </button>
-              );
-            })}
-        </div>
-        <button
-          className="select-all"
-          onClick={() => {
-            setFocused(true);
-            invalidate();
-            setSelected(
-              selected.length === components.length
-                ? []
-                : components.map((c) => c.id),
-            );
-          }}
-        >
-          <SquareStack size={15} />
-          {selected.length === components.length
-            ? "Deselect all components"
-            : "Select whole building"}
-        </button>
-        <div className="sidebar-bottom">
-          <div className="climate-card">
-            <div>
-              <Sun size={18} />
-              <span>LOCAL CLIMATE</span>
-              <button
-                aria-label="Edit climate"
-                onClick={() => setModal("climate")}
-              >
-                <Settings2 size={15} />
-              </button>
-            </div>
-            <strong>{climates[settings.climate].name}</strong>
-            <p>
-              {settings.climate === "miami"
-                ? "Hot, humid · cooling dominant"
-                : settings.climate === "chicago"
-                  ? "Cold winters · heating dominant"
-                  : "Mixed humid · heating + cooling"}
-            </p>
-            <div className="climate-mini">
-              <span>
-                <ThermometerSun size={14} />
-                {settings.warming
-                  ? `+${settings.warming}°C scenario`
-                  : "Present-day scenario"}
-              </span>
-            </div>
-          </div>
-          <button className="help-link" onClick={() => setModal("method")}>
-            <CircleHelp size={17} /> How the simulation works{" "}
-            <ArrowUpRight size={14} />
-          </button>
-          <div className="profile">
-            <div>FS</div>
-            <span>
-              Forma Studio<small>Design a better existing.</small>
-            </span>
-            <span className="beta">BETA</span>
-          </div>
-        </div>
-      </aside>
-      <div className="main-shell">
-        <header className="topbar">
-          <div className="breadcrumbs">
-            <button
-              aria-label="Toggle sidebar"
-              onClick={() => setCollapsed(!collapsed)}
+          {query ? (
+            <button aria-label="Clear search" onClick={() => setQuery("")}>
+              <X size={16} />
+            </button>
+          ) : (
+            <kbd>NYC</kbd>
+          )}
+          {(results.length > 0 || searching) && (
+            <div
+              className="search-results glass"
+              role="listbox"
+              aria-label="Address results"
             >
-              {collapsed ? (
-                <PanelLeftOpen size={19} />
+              {searching ? (
+                <p>Searching NYC addresses…</p>
               ) : (
-                <PanelLeftClose size={19} />
-              )}
-            </button>
-            <span>Workspace</span>
-            <ChevronRight size={13} />
-            <strong>Building explorer</strong>
-          </div>
-          <nav>
-            <button onClick={() => setModal("scenarios")}>
-              <Bookmark size={16} /> Scenarios <span>{saved.length}</span>
-            </button>
-            <button onClick={() => setModal("method")} className="method-nav">
-              Methodology
-            </button>
-            <button className="export-button" onClick={exportReport}>
-              <Download size={15} /> Export
-            </button>
-          </nav>
-        </header>
-        <div className="page-heading">
-          <div>
-            <div className="eyebrow">
-              <span /> BUILDING INTELLIGENCE, BETTER FUTURES
-            </div>
-            <h1>Small changes. Lasting impact.</h1>
-            <p>Understand your building. Explore what it could become.</p>
-          </div>
-          <button
-            className="location-button"
-            onClick={() => setModal("climate")}
-          >
-            <MapPin size={16} />
-            {climates[settings.climate].name}
-            <ChevronDown size={15} />
-          </button>
-        </div>
-        <main className="workspace">
-          <section className="viewport-column">
-            <div className="viewport">
-              <div className="viewport-top">
-                <div className="view-switch">
+                results.map((r, i) => (
                   <button
-                    className={!map ? "active" : ""}
-                    onClick={() => setMap(false)}
-                  >
-                    <Box size={15} /> 3D model
-                  </button>
-                  <button
-                    className={map ? "active" : ""}
-                    onClick={() => {
-                      if (apiKey) {
-                        setMap(true);
-                        setFocused(false);
-                      } else setModal("maps");
-                    }}
-                  >
-                    <MapPin size={15} /> Google Maps{" "}
-                    {!apiKey && <span className="key-tag">API</span>}
-                  </button>
-                  <button
-                    aria-label="Map settings"
-                    title="Map settings"
-                    onClick={() => setModal("maps")}
-                  >
-                    <Settings2 size={15} />
-                  </button>
-                </div>
-                <span className="render-quality">
-                  <span /> HIGH QUALITY
-                </span>
-              </div>
-              <SceneBoundary>
-                {map ? (
-                  <Suspense
-                    fallback={
-                      <div className="map-message">Loading map renderer…</div>
+                    role="option"
+                    aria-selected="false"
+                    key={i}
+                    onClick={() =>
+                      selectAt(
+                        r.coordinates[1],
+                        r.coordinates[0],
+                        r.bin,
+                        r.label,
+                      )
                     }
                   >
-                    <GoogleContext
-                      apiKey={apiKey}
-                      renderer={googleRenderer}
-                      onInspect={(lat, lng) => {
-                        setLocation([lat, lng]);
-                        setMap(false);
-                        setFocused(true);
-                        notify(
-                          "Map location linked. Inspection uses the editable concept model.",
-                        );
-                      }}
-                    />
-                  </Suspense>
-                ) : (
-                  <BuildingScene
-                    focused={focused}
-                    selected={selected}
-                    onSelect={pick}
-                    onFocus={() => setFocused(true)}
-                    explode={explode}
-                    thermal={thermal}
-                    plan={simulated && preview ? plan : {}}
-                    reset={reset}
-                    zoom={zoom}
-                  />
-                )}
-              </SceneBoundary>
-              {!map && (
-                <>
-                  <div className="model-caption">
-                    <span className="model-category">
-                      {focused
-                        ? "COMPONENT INSPECTION"
-                        : "NEIGHBORHOOD EXPLORER"}
-                    </span>
-                    <h2>
-                      {focused
-                        ? "A closer look. A better building."
-                        : "Every building has potential."}
-                    </h2>
-                    <p>
-                      {focused
-                        ? "Select a surface or system to explore an upgrade."
-                        : "Click the building to begin your retrofit."}
-                    </p>
-                  </div>
-                  <div className="viewport-toolbar">
-                    <button
-                      title="Reset camera"
-                      aria-label="Reset camera"
-                      onClick={() => {
-                        setReset((r) => r + 1);
-                        setZoom(1);
-                      }}
-                    >
-                      <RotateCcw size={18} />
-                    </button>
-                    <i />
-                    <button
-                      title="Zoom in"
-                      aria-label="Zoom in"
-                      onClick={() => setZoom((z) => Math.max(0.55, z - 0.15))}
-                    >
-                      <Plus size={19} />
-                    </button>
-                    <button
-                      title="Zoom out"
-                      aria-label="Zoom out"
-                      onClick={() => setZoom((z) => Math.min(2, z + 0.15))}
-                    >
-                      <Minus size={19} />
-                    </button>
-                    <i />
-                    <button
-                      className={focused ? "on" : ""}
-                      title={
-                        focused ? "Return to neighborhood" : "Isolate building"
-                      }
-                      aria-label={
-                        focused ? "Return to neighborhood" : "Isolate building"
-                      }
-                      onClick={() => setFocused(!focused)}
-                    >
-                      <Maximize2 size={18} />
-                    </button>
-                    <button
-                      className={explode ? "on" : ""}
-                      title="Exploded view"
-                      aria-label="Exploded view"
-                      aria-pressed={explode}
-                      onClick={() => {
-                        setFocused(true);
-                        setExplode(!explode);
-                      }}
-                    >
-                      <Layers3 size={18} />
-                    </button>
-                    <button
-                      className={thermal ? "on" : ""}
-                      title="Heat loss visualization"
-                      aria-label="Heat loss visualization"
-                      aria-pressed={thermal}
-                      onClick={() => setThermal(!thermal)}
-                    >
-                      <ThermometerSun size={18} />
-                    </button>
-                  </div>
-                  <div className="selection-tools">
-                    <button
-                      className={!multi ? "active" : ""}
-                      onClick={() => setMulti(false)}
-                    >
-                      <MousePointer2 size={14} /> Single
-                    </button>
-                    <button
-                      className={multi ? "active" : ""}
-                      onClick={() => setMulti(true)}
-                    >
-                      <SquareStack size={14} /> Multi-select
-                    </button>
-                  </div>
-                  <div className="viewport-bottom">
-                    <span>
-                      <Move3D size={14} /> Drag to orbit <b>·</b> Scroll to zoom
-                    </span>
-                    <span className="compass">
-                      N <span>⌁</span>
-                    </span>
-                    <span>
-                      CONCEPT MODEL ·{" "}
-                      {location
-                        ? `${location[0].toFixed(4)}, ${location[1].toFixed(4)}`
-                        : "EDITABLE ASSUMPTIONS"}
-                    </span>
-                  </div>
-                </>
-              )}
-              {thermal && !map && (
-                <div className="thermal-legend">
-                  <span>Illustrative heat loss</span>
-                  <div />
-                  <small>
-                    Lower <span>Higher</span>
-                  </small>
-                </div>
+                    <MapPin size={16} />
+                    <span>{r.label}</span>
+                    <ChevronRight size={14} />
+                  </button>
+                ))
               )}
             </div>
-            <div className="building-strip">
-              <span className="building-badge">
-                <Building2 size={23} />
-              </span>
-              <div>
-                <h3>
-                  Pre-war multifamily <span>CONCEPT BUILDING</span>
-                </h3>
-                <p>
-                  4 stories <b>·</b> 960 m² floor area <b>·</b> Brick masonry{" "}
-                  <b>·</b> 1930 assumed
-                </p>
+          )}
+        </div>
+        <nav className="header-actions glass">
+          <button
+            aria-label="Saved scenarios"
+            onClick={() => setModal("scenarios")}
+          >
+            <Bookmark size={17} />
+            <span>Scenarios</span>
+            <small>{saved.length}</small>
+          </button>
+          <button
+            aria-label="Export scenario"
+            disabled={!model}
+            onClick={exportReport}
+          >
+            <Download size={17} />
+          </button>
+          <button aria-label="Map settings" onClick={() => setModal("maps")}>
+            <Settings2 size={18} />
+          </button>
+        </nav>
+      </header>
+      <div className="mode-bar glass">
+        <button
+          className={mapMode === "atlas" ? "active" : ""}
+          onClick={() => {
+            setMapMode("atlas");
+            setView("map");
+          }}
+        >
+          <Layers3 size={15} /> Building atlas
+        </button>
+        <button
+          className={mapMode === "google" ? "active" : ""}
+          onClick={() => {
+            if (apiKey) {
+              setMapMode("google");
+              setView("map");
+            } else setModal("maps");
+          }}
+        >
+          <Globe2 size={15} /> Google 3D
+        </button>
+        {view === "inspect" && (
+          <button
+            className="model-mode active"
+            onClick={() => setView("inspect")}
+          >
+            <Box size={15} /> Inspection
+          </button>
+        )}
+      </div>
+      <div className="map-status glass">
+        <span className="status-dot" />
+        <span>
+          {view === "inspect"
+            ? "FOOTPRINT-MATCHED MODEL"
+            : mapMode === "google"
+              ? "GOOGLE PHOTOREALISTIC 3D"
+              : `${atlasCount ? atlasCount.toLocaleString() : "44,503"} NYC BUILDINGS`}
+        </span>
+      </div>
+      {!model && (
+        <section className="welcome-panel glass">
+          <span className="eyebrow">THE FUTURE IS ALREADY BUILT</span>
+          <h1>
+            New York,
+            <br />
+            <em>reconsidered.</em>
+          </h1>
+          <p>
+            A city of possibilities. Choose a building to understand what it
+            is—and explore what it could become.
+          </p>
+          <button className="primary" onClick={example}>
+            <Building2 size={17} /> Explore an example
+          </button>
+          <div className="welcome-hint">
+            <MousePointer2 size={15} />
+            <span>Click any building to begin</span>
+          </div>
+          <div className="era-legend">
+            <span>BUILDING AGE</span>
+            <div>
+              <i />
+              <i />
+              <i />
+              <i />
+            </div>
+            <p>
+              <span>Pre-war</span>
+              <span>Contemporary</span>
+            </p>
+          </div>
+        </section>
+      )}
+      {model && (
+        <aside className="building-panel glass">
+          <div className="panel-eyebrow">
+            <span className="eyebrow">
+              {view === "inspect" ? "BUILDING INSPECTION" : "SELECTED BUILDING"}
+            </span>
+            <button
+              aria-label="Close building"
+              onClick={() => {
+                setModel(null);
+                setComponents([]);
+                setSelected([]);
+                setView("map");
+                setSimulated(false);
+              }}
+            >
+              <X size={17} />
+            </button>
+          </div>
+          <h1>{model.name}</h1>
+          <p className="building-coordinate">
+            <MapPin size={13} />
+            {model.center[1].toFixed(5)}, {model.center[0].toFixed(5)}
+          </p>
+          <div className="building-facts">
+            <div>
+              <span>RECORDED YEAR</span>
+              <strong>{model.year || "Unknown"}</strong>
+            </div>
+            <div>
+              <span>HEIGHT</span>
+              <strong>
+                {model.height.toFixed(1)}
+                <small> m</small>
+              </strong>
+            </div>
+            <div>
+              <span>FOOTPRINT</span>
+              <strong>
+                {Math.round(model.area).toLocaleString()}
+                <small> m²</small>
+              </strong>
+            </div>
+            <div>
+              <span>BIN</span>
+              <strong>{model.bin}</strong>
+            </div>
+          </div>
+          <div className="geometry-proof">
+            <ShieldCheck size={16} />
+            <span>
+              NYC footprint + recorded height
+              <small>Facade openings & materials inferred</small>
+            </span>
+          </div>
+          <button
+            className="back-map"
+            onClick={() => setView(view === "inspect" ? "map" : "inspect")}
+          >
+            {view === "inspect" ? <Compass size={16} /> : <Box size={16} />}{" "}
+            {view === "inspect"
+              ? "Return to the city"
+              : "Inspect building components"}
+          </button>
+          {view === "inspect" && (
+            <label className="appearance-control">
+              Assumed facade appearance
+              <select
+                aria-label="Facade appearance"
+                value={model.material}
+                onChange={(e) =>
+                  setModel({
+                    ...model,
+                    material: e.target.value as BuildingModel["material"],
+                  })
+                }
+              >
+                <option value="masonry">Brick masonry</option>
+                <option value="stone">Stone / concrete</option>
+                <option value="glass">Glass & metal</option>
+              </select>
+              <small>Visualization only · not a surveyed material</small>
+            </label>
+          )}
+          {view === "inspect" && (
+            <>
+              <div className="section-heading">
+                <span>COMPONENTS</span>
+                <small>{components.length}</small>
+              </div>
+              <div className="selection-mode">
+                <button
+                  className={!multi ? "active" : ""}
+                  onClick={() => setMulti(false)}
+                >
+                  <MousePointer2 size={13} /> Single
+                </button>
+                <button
+                  className={multi ? "active" : ""}
+                  onClick={() => setMulti(true)}
+                >
+                  <SquareStack size={13} /> Multi-select
+                </button>
+              </div>
+              <div className="component-groups">
+                {groups.map((g) => {
+                  const subset = components.filter((c) => c.kind === g.kind),
+                    count = subset.filter((c) =>
+                      selected.includes(c.id),
+                    ).length,
+                    Icon = icon(g.kind);
+                  return (
+                    <button
+                      key={g.kind}
+                      className={`component-group ${count ? "active" : ""}`}
+                      aria-label={`Select ${g.name}`}
+                      aria-pressed={count === subset.length && !!count}
+                      onClick={() => groupPick(g.kind)}
+                    >
+                      <Icon size={17} />
+                      <span>
+                        {g.name}
+                        <small>
+                          {g.kind === "roof"
+                            ? `${Math.round(model.area)} m² · recorded outline`
+                            : g.kind === "wall"
+                              ? `${model.edges.length} facade segments`
+                              : g.kind === "window"
+                                ? `${model.windows.length} inferred units`
+                                : g.kind === "foundation"
+                                  ? "Footprint perimeter"
+                                  : "Assumed system specification"}
+                        </small>
+                      </span>
+                      <span className="component-count">
+                        {count || subset.length}
+                      </span>
+                      <span className={`checkbox ${count ? "checked" : ""}`}>
+                        {!!count && <Check size={11} />}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
               <button
-                onClick={() => setModal("method")}
-                aria-label="View building assumptions"
+                className="select-whole"
+                onClick={() => {
+                  invalidate();
+                  setSelected(
+                    selected.length === components.length
+                      ? []
+                      : components.map((c) => c.id),
+                  );
+                  setMobilePanel("retrofit");
+                }}
               >
-                <CircleHelp size={19} />
+                <SquareStack size={14} />
+                {selected.length === components.length
+                  ? "Clear selection"
+                  : "Select whole building"}
+              </button>
+            </>
+          )}
+        </aside>
+      )}
+      {view === "inspect" && model && (
+        <aside className="retrofit-panel glass">
+          <div className="panel-eyebrow">
+            <span className="eyebrow">RETROFIT STUDIO</span>
+            <SlidersHorizontal size={17} />
+          </div>
+          <h2>
+            {chosen.length
+              ? `${chosen.length} component${chosen.length === 1 ? "" : "s"} selected`
+              : "Look closer."}
+          </h2>
+          <p className="panel-subtitle">
+            {chosen.length
+              ? "Explore the next chapter of this building."
+              : "Select a surface in the model or a component group."}
+          </p>
+          {!chosen.length ? (
+            <div className="empty-inspector">
+              <Box size={42} strokeWidth={1} />
+              <h3>
+                Real outline.
+                <br />
+                New possibilities.
+              </h3>
+              <p>
+                The massing follows your selected building. Click its roof,
+                facade, windows, entry, or systems to compare an upgrade.
+              </p>
+              <button className="primary" onClick={() => groupPick("roof")}>
+                <Layers3 size={16} /> Inspect the roof
               </button>
             </div>
-            <div className="metrics-heading">
-              <span>
-                {simulated
-                  ? "YOUR SIMULATED IMPACT"
-                  : "WHOLE-BUILDING BASELINE"}
-              </span>
-              <button onClick={() => setModal("method")}>
-                View assumptions <ArrowUpRight size={13} />
-              </button>
-            </div>
-            <div className="metrics">
-              <div>
-                <span>
-                  <Wallet size={16} /> Annual energy cost
-                </span>
-                <strong>
-                  {money(simulated ? result.after.bill : baseline.bill)}
-                  <small>/yr</small>
-                </strong>
-                <p
-                  className={
-                    simulated
-                      ? result.saving >= 0
-                        ? "positive"
-                        : "negative"
-                      : ""
-                  }
+          ) : (
+            <>
+              <div className="selected-tags">
+                {chosen.slice(0, 2).map((c) => (
+                  <span key={c.id}>
+                    {c.name}
+                    <button
+                      aria-label={`Remove ${c.name}`}
+                      onClick={() => {
+                        setSelected((s) => s.filter((id) => id !== c.id));
+                        invalidate();
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+                {chosen.length > 2 && <span>+{chosen.length - 2} more</span>}
+                <button
+                  className="clear-link"
+                  onClick={() => {
+                    setSelected([]);
+                    invalidate();
+                  }}
                 >
-                  {simulated
-                    ? `${result.saving >= 0 ? "Save" : "Increase of"} ${money(Math.abs(result.saving))} / year`
-                    : "Calculated from climate & condition"}
-                </p>
+                  Clear
+                </button>
               </div>
-              <div>
-                <span>
-                  <Leaf size={16} /> Operational emissions
-                </span>
-                <strong>
-                  {(simulated ? result.after.carbon : baseline.carbon).toFixed(
-                    1,
-                  )}
-                  <small>tCO₂e/yr</small>
-                </strong>
-                <p
-                  className={
-                    simulated
-                      ? result.carbonSaved >= 0
-                        ? "positive"
-                        : "negative"
-                      : ""
-                  }
-                >
-                  {simulated
-                    ? `${result.carbonSaved.toFixed(1)} tCO₂e annual reduction`
-                    : "Includes heating & electricity"}
-                </p>
-              </div>
-              <div>
-                <span>
-                  <Zap size={16} /> Energy use intensity
-                </span>
-                <strong>
-                  {Math.round(
-                    (simulated ? result.after.energy : baseline.energy) / 960,
-                  )}
-                  <small>kWh/m²</small>
-                </strong>
-                <p className={simulated ? "positive" : ""}>
-                  {simulated
-                    ? `${result.energyPercent.toFixed(0)}% less energy use`
-                    : "Annual site energy / floor area"}
-                </p>
-              </div>
-            </div>
-            {simulated && (
-              <section className="comparison" aria-label="Upgrade comparison">
-                <div className="comparison-heading">
-                  <h3>Three paths forward.</h3>
-                  <span>Same building. Different ambition.</span>
+              <section className="condition-block">
+                <div className="label-row">
+                  <label htmlFor="condition">CONDITION ASSUMPTION</label>
+                  <span className={avg < 45 ? "attention" : "fair"}>
+                    {avg < 45 ? "Needs attention" : avg < 70 ? "Fair" : "Good"}
+                  </span>
                 </div>
-                <div className="comparison-grid">
-                  {policies.map((p) => {
-                    const r = evaluate(
-                      components,
-                      settings,
-                      makePlan(components, selected, p.id, settings),
-                    );
+                <div className="condition-value">
+                  <strong>
+                    {avg}
+                    <small>/100</small>
+                  </strong>
+                  <span>Editable · not surveyed</span>
+                </div>
+                <input
+                  id="condition"
+                  aria-label="Component condition"
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={avg}
+                  onChange={(e) =>
+                    patchComponent({ condition: +e.target.value })
+                  }
+                />
+                <div className="range-labels">
+                  <span>Poor</span>
+                  <span>Excellent</span>
+                </div>
+                <p>
+                  {chosen.length === 1
+                    ? specification(chosen[0].kind).existing
+                    : `${chosen.length} selected components across ${new Set(chosen.map((c) => c.kind)).size} systems`}
+                </p>
+              </section>
+              <section className="strategy-block">
+                <div className="label-row">
+                  <span>UPGRADE STRATEGY</span>
+                  <Sparkles size={14} />
+                </div>
+                <div className="strategy-tabs">
+                  {strategies.map((s) => (
+                    <button
+                      key={s.id}
+                      className={s.id === policy ? "active" : ""}
+                      onClick={() => {
+                        setPolicy(s.id);
+                        invalidate();
+                      }}
+                    >
+                      {s.name}
+                    </button>
+                  ))}
+                </div>
+                <h3>{strategies.find((s) => s.id === policy)!.tag}</h3>
+                <div className="upgrade-list">
+                  {[...new Set(chosen.map((c) => c.kind))].map((kind) => {
+                    const list = chosen.filter((c) => c.kind === kind),
+                      titles = [
+                        ...new Set(
+                          list.map((c) => option(c, policy, settings).title),
+                        ),
+                      ];
                     return (
-                      <button
-                        key={p.id}
-                        className={policy === p.id ? "active" : ""}
-                        onClick={() => {
-                          setPolicy(p.id);
-                          setPreview(true);
-                        }}
-                      >
-                        <span>
-                          {p.tag}
-                          {policy === p.id && <Check size={15} />}
+                      <div key={kind}>
+                        <span className="upgrade-check">
+                          <Check size={12} />
                         </span>
-                        <h4>{p.name}</h4>
-                        <strong>{money(r.after.cost)}</strong>
-                        <small>{money(r.saving)} annual bill savings</small>
-                        <small>
-                          {r.payback
-                            ? `${r.payback.toFixed(1)} yr simple payback`
-                            : "No bill-saving payback"}
-                        </small>
-                      </button>
+                        <span>
+                          {titles.join(" + ")}
+                          <small>
+                            {list.length} component
+                            {list.length !== 1 ? "s" : ""} · indicative
+                            installed cost
+                          </small>
+                        </span>
+                        <strong>
+                          {money(
+                            list.reduce(
+                              (n, c) => n + option(c, policy, settings).cost,
+                              0,
+                            ),
+                          )}
+                        </strong>
+                      </div>
                     );
                   })}
                 </div>
-                <p>
-                  Costs are illustrative, before incentives and financing.
-                  Performance is a simplified estimate.
-                </p>
               </section>
-            )}
-          </section>
-          <aside className="inspector">
-            <div className="inspector-heading">
-              <span className="eyebrow">RETROFIT INSPECTOR</span>
-              <SlidersHorizontal size={17} />
-            </div>
-            <div className="inspector-title">
-              <h2>
-                {selected.length
-                  ? `${selected.length} component${selected.length === 1 ? "" : "s"} selected`
-                  : "Your next improvement"}
-              </h2>
-              <p>
-                {selected.length
-                  ? "Understand the condition. Find the opportunity."
-                  : "Select a component in the model or the list."}
-              </p>
-            </div>
-            {!selected.length ? (
-              <div className="empty-inspector">
-                <div>
-                  <ScanLine size={37} strokeWidth={1} />
-                </div>
-                <h3>Start with a closer look.</h3>
-                <p>
-                  Your roof, windows, and systems each have a story. Select one
-                  to discover its potential.
-                </p>
-                <button
-                  className="primary"
-                  onClick={() => {
-                    setFocused(true);
-                    pickGroup("roof");
-                  }}
-                >
-                  Inspect the roof <Layers3 size={16} />
-                </button>
+              <div className="investment">
+                <span>Estimated investment</span>
+                <strong>
+                  {money(calculate(components, settings, plan).cost)}
+                </strong>
+                <small>Illustrative estimate · before incentives</small>
               </div>
-            ) : (
-              <>
-                <div className="selected-pills">
-                  {chosen.slice(0, 3).map((c) => (
-                    <span key={c.id}>
-                      {c.name}
-                      <button
-                        aria-label={`Remove ${c.name}`}
-                        onClick={() => {
-                          setSelected((s) => s.filter((id) => id !== c.id));
-                          invalidate();
-                        }}
-                      >
-                        <X size={11} />
-                      </button>
-                    </span>
-                  ))}
-                  {chosen.length > 3 && <span>+{chosen.length - 3} more</span>}
-                  <button
-                    className="clear"
-                    onClick={() => {
-                      setSelected([]);
-                      invalidate();
-                    }}
-                  >
-                    Clear
-                  </button>
-                </div>
-                <section className="condition-panel">
-                  <div className="label-row">
-                    <span>CURRENT CONDITION</span>
-                    <span
-                      className={`condition-badge ${avg < 45 ? "poor" : ""}`}
-                    >
-                      {avg < 45
-                        ? "Needs attention"
-                        : avg < 70
-                          ? "Fair condition"
-                          : "Good condition"}
-                    </span>
-                  </div>
-                  <div className="condition-number">
-                    <strong>
-                      {avg}
-                      <small>/100</small>
-                    </strong>
-                    <span>Assumed condition</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    value={avg}
-                    aria-label="Component condition"
-                    onChange={(e) =>
-                      patch({ condition: Number(e.target.value) })
-                    }
-                  />
-                  <div className="range-labels">
-                    <span>Poor</span>
-                    <span>Excellent</span>
-                  </div>
-                  <p>
-                    {chosen.length === 1
-                      ? specification(chosen[0].kind).existing
-                      : `${chosen.length} components · ${new Set(chosen.map((c) => c.kind)).size} system types`}
-                  </p>
-                  <div className="age-row">
-                    <span>Assumed age</span>
-                    <label>
-                      <input
-                        type="number"
-                        min="0"
-                        max="200"
-                        aria-label="Component age"
-                        value={Math.round(
-                          chosen.reduce((n, c) => n + c.age, 0) / chosen.length,
-                        )}
-                        onChange={(e) =>
-                          patch({
-                            age: Math.max(
-                              0,
-                              Math.min(200, Number(e.target.value)),
-                            ),
-                          })
-                        }
-                      />{" "}
-                      years
-                    </label>
-                  </div>
-                  <small className="age-note">
-                    Age is recorded for planning; condition drives this
-                    estimate.
-                  </small>
-                </section>
-                <section className="strategy-panel">
-                  <div className="label-row">
-                    <span>YOUR UPGRADE STRATEGY</span>
-                    <Sparkles size={15} />
-                  </div>
-                  <div className="strategy-options">
-                    {policies.map((p) => (
-                      <button
-                        key={p.id}
-                        className={policy === p.id ? "active" : ""}
-                        onClick={() => {
-                          setPolicy(p.id);
-                          invalidate();
-                        }}
-                      >
-                        {p.name}
-                      </button>
-                    ))}
-                  </div>
-                  <h3>{policies.find((p) => p.id === policy)!.tag}</h3>
-                  <p>{policies.find((p) => p.id === policy)!.description}</p>
-                  <div className="upgrade-list">
-                    {[...new Set(chosen.map((c) => c.kind))].map((kind) => {
-                      const items = chosen.filter((c) => c.kind === kind),
-                        titles = [
-                          ...new Set(
-                            items.map((c) => option(c, policy, settings).title),
-                          ),
-                        ];
-                      return (
-                        <div key={kind}>
-                          <span className="upgrade-check">
-                            <Check size={13} />
-                          </span>
-                          <span>
-                            {titles.join(" + ")}
-                            <small>
-                              {items.length > 1
-                                ? `${items.length} selected components`
-                                : "Installed cost assumption"}
-                            </small>
-                          </span>
-                          <strong>
-                            {money(
-                              items.reduce(
-                                (n, c) => n + option(c, policy, settings).cost,
-                                0,
-                              ),
-                            )}
-                          </strong>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-                <div className="investment">
-                  <span>Estimated investment</span>
-                  <strong>
-                    {money(calculate(components, settings, plan).cost)}
-                  </strong>
-                  <small>Illustrative installed cost · before incentives</small>
-                </div>
-                {simulated && (
-                  <div className="preview-control">
-                    <span>Preview upgrades in 3D</span>
+              <button
+                className="primary simulate-button"
+                onClick={() => {
+                  setSimulated(true);
+                  setPreview(true);
+                  setMobilePanel("retrofit");
+                }}
+              >
+                <Sparkles size={17} />
+                {simulated ? "Recalculate scenario" : "Simulate upgrades"}
+              </button>
+              {simulated && (
+                <>
+                  <div className="preview-row">
+                    <span>Preview upgrades</span>
                     <button
                       role="switch"
+                      aria-label="Preview upgrades"
                       aria-checked={preview}
-                      aria-label="Preview upgrades in 3D"
-                      className={preview ? "on" : ""}
+                      className={`switch ${preview ? "on" : ""}`}
                       onClick={() => setPreview(!preview)}
                     >
                       <span />
                     </button>
                   </div>
-                )}
-                <button
-                  className="primary simulate"
-                  onClick={() => {
-                    setSimulated(true);
-                    setPreview(true);
-                    setMap(false);
-                    setFocused(true);
-                  }}
-                >
-                  <Sparkles size={17} />{" "}
-                  {simulated ? "Recalculate scenario" : "Simulate upgrades"}
-                </button>
-                {simulated && (
-                  <button className="save-scenario" onClick={save}>
-                    <Bookmark size={15} /> Save this scenario
+                  <button className="save-button" onClick={saveScenario}>
+                    <Bookmark size={15} /> Save scenario
                   </button>
-                )}
-                <p className="simulation-note">
-                  <ShieldCheck size={13} /> Transparent assumptions. No hidden
-                  predictions.
-                </p>
-              </>
+                  <div
+                    className="compact-comparison"
+                    aria-label="Upgrade comparison"
+                  >
+                    {strategies.map((s) => {
+                      const r = evaluate(
+                        components,
+                        settings,
+                        makePlan(components, selected, s.id, settings),
+                      );
+                      return (
+                        <button
+                          key={s.id}
+                          className={policy === s.id ? "active" : ""}
+                          onClick={() => setPolicy(s.id)}
+                        >
+                          <span>{s.name}</span>
+                          <strong>{money(r.after.cost)}</strong>
+                          <small>
+                            {r.payback
+                              ? `${r.payback.toFixed(1)} yr payback`
+                              : "No energy payback"}
+                          </small>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+              <p className="estimate-note">
+                <ShieldCheck size={12} /> Geometry from public records.
+                Performance from assumptions.
+              </p>
+            </>
+          )}
+        </aside>
+      )}
+      {view === "inspect" && (
+        <div className="scene-tools glass">
+          <button
+            aria-label="Reset camera"
+            title="Reset camera"
+            onClick={() => setReset((r) => r + 1)}
+          >
+            <RotateCcw size={18} />
+          </button>
+          <button
+            aria-label="Exploded view"
+            title="Expand envelope"
+            aria-pressed={explode}
+            className={explode ? "active" : ""}
+            onClick={() => setExplode(!explode)}
+          >
+            <Layers3 size={18} />
+          </button>
+          <button
+            aria-label="Heat loss visualization"
+            title="Illustrative heat loss"
+            aria-pressed={thermal}
+            className={thermal ? "active" : ""}
+            onClick={() => setThermal(!thermal)}
+          >
+            <ThermometerSun size={18} />
+          </button>
+          <button
+            aria-label="Return to map"
+            title="Return to map"
+            onClick={() => setView("map")}
+          >
+            <Maximize2 size={18} />
+          </button>
+          <span>DRAG TO ORBIT · SCROLL TO ZOOM</span>
+        </div>
+      )}
+      {model && (
+        <section className="impact-bar glass" aria-label="Building performance">
+          <div className="impact-label">
+            <Leaf size={19} />
+            <span>
+              {simulated ? "SIMULATED IMPACT" : "BUILDING BASELINE"}
+              <small>
+                {simulated
+                  ? `${impact.energyPercent.toFixed(0)}% less site energy`
+                  : "Assumption-based annual estimate"}
+              </small>
+            </span>
+          </div>
+          <div>
+            <span>
+              <Wallet size={13} /> Annual energy cost
+            </span>
+            <strong>
+              {money(impact.after.bill)}
+              <small>/yr</small>
+            </strong>
+            {simulated && (
+              <p className={impact.saving < 0 ? "negative" : ""}>
+                {impact.saving < 0 ? "Increase" : "Save"}{" "}
+                {money(Math.abs(impact.saving))}/yr
+              </p>
             )}
-            <div className="inspector-tip">
-              <Leaf size={19} />
-              <div>
-                <strong>Keep the structure. Improve the future.</strong>
-                <p>Explore repairs first, then compare deeper upgrades.</p>
-              </div>
-            </div>
-          </aside>
-        </main>
-        <footer className="app-footer">
+          </div>
+          <div>
+            <span>
+              <Leaf size={13} /> Emissions
+            </span>
+            <strong>
+              {impact.after.carbon.toFixed(1)}
+              <small> tCO₂e/yr</small>
+            </strong>
+            {simulated && (
+              <p>{impact.carbonSaved.toFixed(1)} t annual reduction</p>
+            )}
+          </div>
+          <div>
+            <span>
+              <Zap size={13} /> Energy intensity
+            </span>
+            <strong>
+              {Math.round(impact.after.energy / model.floorArea)}
+              <small> kWh/m²</small>
+            </strong>
+            {simulated && (
+              <p>
+                {impact.payback
+                  ? `${impact.payback.toFixed(1)} year simple payback`
+                  : "No bill-saving payback"}
+              </p>
+            )}
+          </div>
+        </section>
+      )}
+      <div className="climate-pill glass">
+        <button onClick={() => setModal("climate")}>
+          <Sun size={17} />
           <span>
-            <span /> All calculations run locally
+            {climates[settings.climate].name}
+            <small>
+              {settings.warming
+                ? `+${settings.warming}°C sensitivity`
+                : "Climate scenario"}
+            </small>
           </span>
-          <span>
-            Concept model, not a building survey <b>·</b>{" "}
-            <button onClick={() => setModal("method")}>
-              Data & methodology
-            </button>
-          </span>
-        </footer>
+          <ChevronDown size={14} />
+        </button>
       </div>
+      <button className="method-link glass" onClick={() => setModal("method")}>
+        Sources & assumptions <ArrowUpRight size={13} />
+      </button>
+      {model && view === "inspect" && (
+        <nav className="mobile-dock glass">
+          <button
+            className={mobilePanel === "building" ? "active" : ""}
+            onClick={() =>
+              setMobilePanel(mobilePanel === "building" ? null : "building")
+            }
+          >
+            <Layers3 size={16} />
+            Components
+          </button>
+          <button
+            className={mobilePanel === "retrofit" ? "active" : ""}
+            onClick={() =>
+              setMobilePanel(mobilePanel === "retrofit" ? null : "retrofit")
+            }
+          >
+            <SlidersHorizontal size={16} />
+            Retrofit
+          </button>
+          <button onClick={() => setView("map")}>
+            <Compass size={16} />
+            Map
+          </button>
+        </nav>
+      )}
       {toast && (
-        <div className="toast" role="status">
-          <Check size={17} />
+        <div className="toast glass" role="status">
+          <Check size={16} />
           {toast}
         </div>
       )}
       {modal && (
         <div className="modal-backdrop" onClick={() => setModal(null)}>
           <section
-            ref={dialogRef}
-            className="modal"
+            className="modal glass"
+            ref={dialog}
             role="dialog"
             aria-modal="true"
             aria-label={
-              modal === "climate"
-                ? "Climate and energy assumptions"
-                : modal === "maps"
-                  ? "Google Maps setup"
+              modal === "maps"
+                ? "Google Maps setup"
+                : modal === "climate"
+                  ? "Climate assumptions"
                   : modal === "scenarios"
                     ? "Saved scenarios"
-                    : "Simulation methodology"
+                    : "Sources and methodology"
             }
             onClick={(e) => e.stopPropagation()}
           >
@@ -1095,14 +1178,84 @@ export default function App() {
             >
               <X size={20} />
             </button>
+            {modal === "maps" && (
+              <>
+                <span className="eyebrow">REAL-WORLD CONTEXT</span>
+                <h2>Choose your perspective.</h2>
+                <p>
+                  The building atlas works without a key. Google’s
+                  photorealistic view uses Maps JavaScript 3D, compatible with
+                  Maps demo keys.
+                </p>
+                <label className="field">
+                  Google Maps browser API key
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    placeholder={
+                      apiKey
+                        ? "Configured · paste to replace"
+                        : "Paste your browser key"
+                    }
+                    value={keyDraft}
+                    onChange={(e) => setKeyDraft(e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  Map renderer
+                  <select
+                    aria-label="Map renderer"
+                    value={renderer}
+                    onChange={(e) =>
+                      setRenderer(e.target.value as GoogleRenderer)
+                    }
+                  >
+                    <option value="javascript">
+                      Maps JavaScript 3D · demo key supported
+                    </option>
+                    <option value="tiles">
+                      Direct tiles · Map Tiles API required
+                    </option>
+                  </select>
+                </label>
+                <p className="callout">
+                  Pasted keys stay in memory for this session. Google imagery
+                  provides exterior context; the inspection model uses NYC
+                  footprint geometry and recorded height, with inferred facade
+                  details.
+                </p>
+                <button
+                  className="primary"
+                  disabled={!apiKey && !keyDraft.trim()}
+                  onClick={() => {
+                    if (keyDraft.trim()) setApiKey(keyDraft.trim());
+                    setKeyDraft("");
+                    setMapMode("google");
+                    setView("map");
+                    setModal(null);
+                  }}
+                >
+                  <Globe2 size={17} /> Connect Google 3D
+                </button>
+                <button
+                  className="text-button"
+                  onClick={() => {
+                    setMapMode("atlas");
+                    setView("map");
+                    setModal(null);
+                  }}
+                >
+                  Use the building atlas
+                </button>
+              </>
+            )}
             {modal === "climate" && (
               <>
-                <span className="eyebrow">CONTEXT MATTERS</span>
-                <h2>Design for your climate.</h2>
+                <span className="eyebrow">CLIMATE & COST</span>
+                <h2>Design for the conditions.</h2>
                 <p>
-                  Explore how weather and energy prices change the case for an
-                  upgrade. Presets are illustrative annual scenarios, not live
-                  weather.
+                  Compare weather and tariff sensitivities. Climate presets are
+                  illustrative annual degree-day values, not live weather.
                 </p>
                 <label className="field">
                   Climate location
@@ -1113,9 +1266,9 @@ export default function App() {
                       patchSettings({ climate: e.target.value as Climate })
                     }
                   >
-                    {Object.entries(climates).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v.name}
+                    {Object.entries(climates).map(([k, c]) => (
+                      <option value={k} key={k}>
+                        {c.name}
                       </option>
                     ))}
                   </select>
@@ -1123,8 +1276,8 @@ export default function App() {
                 <label className="field">
                   Warming sensitivity <span>+{settings.warming}°C</span>
                   <input
-                    aria-label="Warming sensitivity"
                     type="range"
+                    aria-label="Warming sensitivity"
                     min="0"
                     max="4"
                     step=".5"
@@ -1171,8 +1324,7 @@ export default function App() {
                   <span>
                     Assume flood exposure
                     <small>
-                      Prioritizes foundation protection; no flood loss
-                      prediction.
+                      Prioritizes resilience; does not predict flood losses.
                     </small>
                   </span>
                 </label>
@@ -1181,130 +1333,75 @@ export default function App() {
                 </button>
               </>
             )}
-            {modal === "maps" && (
-              <>
-                <span className="eyebrow">THE REAL-WORLD CONTEXT</span>
-                <h2>Connect Google 3D.</h2>
-                <p>
-                  Use a Google Maps demo key with the Maps JavaScript 3D
-                  renderer. The original BlindSpotNYC direct tile renderer is
-                  also available for keys with Map Tiles API access.
-                </p>
-                <label className="field">
-                  Google Maps browser API key
-                  <input
-                    autoComplete="off"
-                    type="password"
-                    placeholder="Paste key when ready"
-                    value={keyDraft}
-                    onChange={(e) => setKeyDraft(e.target.value)}
-                  />
-                </label>
-                <p className="callout">
-                  Demo keys support <strong>Maps JavaScript 3D</strong>; direct
-                  Map Tiles access requires a separately enabled, billed
-                  project. Restrict the browser key to your app’s domain. The
-                  pasted key stays in memory for this session. Alternatively,
-                  set VITE_GOOGLE_MAPS_API_KEY in .env.local and restart.
-                </p>
-                <p>
-                  Google tiles supply exterior imagery, not individual BIM
-                  components. Clicking the map links a location to the editable
-                  concept model; it does not infer the actual building’s
-                  condition or internal systems.
-                </p>
-                <button
-                  className="primary"
-                  disabled={!keyDraft.trim() && !apiKey}
-                  onClick={() => {
-                    if (keyDraft.trim()) setApiKey(keyDraft.trim());
-                    setKeyDraft("");
-                    setModal(null);
-                    setMap(true);
-                  }}
-                >
-                  Connect map <MapPin size={16} />
-                </button>
-                <label className="field">
-                  Map renderer
-                  <select
-                    aria-label="Map renderer"
-                    value={googleRenderer}
-                    onChange={(e) =>
-                      setGoogleRenderer(e.target.value as GoogleRenderer)
-                    }
-                  >
-                    <option value="javascript">
-                      Maps JavaScript 3D — demo key supported
-                    </option>
-                    <option value="tiles">
-                      Direct 3D Tiles — Map Tiles API required
-                    </option>
-                  </select>
-                </label>
-                <button
-                  className="text-button"
-                  onClick={() => {
-                    setMap(false);
-                    setModal(null);
-                  }}
-                >
-                  Continue without a key
-                </button>
-              </>
-            )}
             {modal === "method" && (
               <>
-                <span className="eyebrow">OPEN BY DESIGN</span>
-                <h2>Estimates you can inspect.</h2>
-                <p>
-                  This is a working concept simulator, not a calibrated energy
-                  audit or cost quotation. Every number is derived from explicit
-                  assumptions.
-                </p>
+                <span className="eyebrow">KNOW WHAT YOU ARE SEEING</span>
+                <h2>
+                  Real geometry.
+                  <br />
+                  Transparent assumptions.
+                </h2>
                 <div className="method-content">
-                  <h3>Building & conditions</h3>
+                  <h3>City and building geometry</h3>
                   <p>
-                    Procedural component model: 4 floors, 960 m², 240 m² roof,
-                    750 m² net wall, 64 windows. Condition and age are editable
-                    assumptions, not measured records. Boiler placement is
-                    diagrammatic.
+                    The atlas uses the same 44,503-feature NYC footprint
+                    snapshot as{" "}
+                    <a
+                      href="https://the-skyline-project.vercel.app/nyc.html"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      The Skyline Project
+                    </a>
+                    , derived from{" "}
+                    <a
+                      href="https://data.cityofnewyork.us/d/5zhs-2jue"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      NYC DOITT Building Footprints
+                    </a>
+                    . Heights are converted from feet to meters. The selected
+                    footprint (with a 1.5 m click-alignment tolerance),
+                    orientation, courtyard holes and recorded roof height drive
+                    the inspection mesh. The snapshot has rounded coordinates
+                    and may be outdated.
                   </p>
-                  <h3>Energy model</h3>
+                  <h3>What is inferred</h3>
                   <p>
-                    Annual envelope load = Σ(area × U-value) × degree-days × 24
-                    / 1,000. A fixed 110 W/K allowance represents infiltration;
-                    cooling adds internal gains. Heating uses a 72% baseline gas
-                    efficiency; cooling COP is 2.4. Baseline electric load is
-                    12,000 kWh/year. Combined upgrades recalculate the building
-                    once.
+                    Facade appearance is inferred from recorded year and height,
+                    and can be adjusted; floors are estimated at 3.3 m each.
+                    Window positions, system types, condition, roof equipment
+                    and entrance locations are illustrative—not photographed or
+                    surveyed. Detailed roof setbacks are unavailable. Windows on
+                    very tall buildings are sampled to keep selection
+                    responsive. A photorealistic Google map does not provide
+                    component-level BIM.
                   </p>
-                  <h3>Climate & performance</h3>
+                  <h3>Energy and money</h3>
                   <p>
-                    Illustrative HDD/CDD: NYC 2,700/650; Chicago 3,400/550;
-                    Miami 100/2,500 (°C-days). Each +1°C subtracts 170 HDD and
-                    adds 145 CDD as sensitivity assumptions. Heat-pump COP is
-                    3.0, or 2.6 in Chicago. Deep roof retrofits include assumed
-                    18 kW PV producing 21,000 kWh/year (24,500 in Miami). No
-                    hourly weather, daylight, moisture, structural, or CFD model
-                    is included.
+                    Combined envelope load = Σ(area × U-value) × annual
+                    degree-days × 24 / 1,000. Floor area scales internal gains,
+                    infiltration and plant costs; roof area scales assumed PV.
+                    Heating starts with a 72% gas efficiency; cooling COP is
+                    2.4. Deep retrofits assume heat-pump COP 3.0 (2.6 Chicago).
+                    Gas/electric carbon factors are 0.181/0.23 kgCO₂e/kWh.
+                    Operational carbon only.
                   </p>
-                  <h3>Carbon, money & ranking</h3>
                   <p>
-                    Assumed factors: gas 0.181 kgCO₂e/kWh; electricity 0.23
-                    kgCO₂e/kWh. Operational carbon only. Unit costs are
-                    illustrative and increase with condition deterioration.
+                    Unit prices, condition and climate presets are assumptions.
                     Essential selects the cheapest offered intervention; Climate
-                    fit applies explicit condition/climate rules; Deep retrofit
-                    selects higher-performance options. No claim of market-wide
-                    optimization. Simple payback excludes financing,
-                    maintenance, incentives, inflation, and embodied carbon.
-                    Negative bill savings are possible.
+                    fit follows condition/exposure rules; Deep retrofit selects
+                    higher-performance options. Payback excludes incentives,
+                    financing, maintenance and embodied carbon. No structural,
+                    moisture, CFD, hourly weather or engineering validation is
+                    performed.
                   </p>
-                  <h3>Source provenance</h3>
+                  <h3>Maps and attribution</h3>
                   <p>
-                    Google photorealistic Tile3DLayer and key-scoped
-                    fetch/gesture helpers adapted from{" "}
+                    MapLibre with OpenStreetMap base tiles. Google Maps
+                    JavaScript provides optional photorealistic 3D. Direct
+                    tile-loading helpers retain attribution to{" "}
                     <a
                       href="https://github.com/7dracoder/BlindSpotNYC"
                       target="_blank"
@@ -1312,46 +1409,45 @@ export default function App() {
                     >
                       BlindSpotNYC
                     </a>
-                    . Its exterior maps do not supply component geometry or
-                    conditions. The concept inspection geometry is newly
-                    authored. Real-building analysis requires surveyed geometry,
-                    materials, weather, and contractor pricing.
+                    . Google and base-map attribution remain visible.
                   </p>
                 </div>
                 <button className="primary" onClick={() => setModal(null)}>
-                  Back to the building <Box size={16} />
+                  Return to the atlas
                 </button>
               </>
             )}
             {modal === "scenarios" && (
               <>
                 <span className="eyebrow">EXPLORE YOUR OPTIONS</span>
-                <h2>Your saved scenarios.</h2>
+                <h2>Saved scenarios.</h2>
                 <p>
-                  Saved locally on this device. Export a scenario to keep a
-                  portable copy.
+                  Stored on this device, including the selected building’s
+                  footprint and your assumptions.
                 </p>
                 {saved.length ? (
                   saved.map((s, i) => (
                     <div className="saved-row" key={i}>
-                      <Bookmark size={19} />
+                      <Building2 size={18} />
                       <div>
                         <strong>{s.name}</strong>
-                        <small>
-                          {s.date} · {climates[s.settings.climate].name}
-                        </small>
+                        <small>{s.date}</small>
                       </div>
                       <button
                         onClick={() => {
+                          const m = createBuildingModel(s.feature, s.name);
+                          if (s.appearance) m.material = s.appearance;
+                          setModel(m);
                           setComponents(s.components);
-                          setSettings(s.settings);
                           setSelected(s.selected);
+                          setSettings(s.settings);
                           setPolicy(s.policy);
                           setSimulated(true);
-                          setFocused(true);
                           setPreview(true);
+                          setView("inspect");
+                          setFlyTo(m.center);
                           setModal(null);
-                          setMap(false);
+                          setMobilePanel("retrofit");
                         }}
                       >
                         Open
@@ -1362,7 +1458,7 @@ export default function App() {
                           const next = saved.filter((_, j) => j !== i);
                           try {
                             localStorage.setItem(
-                              "forma-scenarios",
+                              "forma-scenarios-v2",
                               JSON.stringify(next),
                             );
                             setSaved(next);
@@ -1371,7 +1467,7 @@ export default function App() {
                           }
                         }}
                       >
-                        <X size={16} />
+                        <X size={15} />
                       </button>
                     </div>
                   ))
@@ -1379,7 +1475,8 @@ export default function App() {
                   <div className="scenario-empty">
                     <Bookmark size={35} />
                     <p>
-                      Simulate an upgrade, then save it here to compare later.
+                      Choose a building, simulate an upgrade, then save a
+                      scenario.
                     </p>
                   </div>
                 )}

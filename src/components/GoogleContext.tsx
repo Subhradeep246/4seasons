@@ -94,8 +94,8 @@ function JavaScriptMap({ apiKey, onInspect }: Props) {
       )}
       {status === "loaded" && (
         <div className="google-map-hint">
-          Google 3D · Drag to explore · Click a location to inspect the concept
-          model
+          Google 3D · Drag to explore · Click a building to inspect its
+          footprint-matched model
         </div>
       )}
     </div>

@@ -13,6 +13,7 @@ export type Component = {
   area: number;
   condition: number;
   age: number;
+  floorArea?: number;
 };
 export type Climate = "nyc" | "chicago" | "miami";
 export type Policy = "essential" | "balanced" | "performance";
@@ -232,7 +233,9 @@ export function calculate(
   settings: Settings,
   plan: Plan = {},
 ) {
-  let ua = 110,
+  const scale =
+    (components.find((c) => c.kind === "roof")?.floorArea ?? 960) / 960;
+  let ua = 110 * scale,
     solar = 0,
     cost = 0;
   const climate = climates[settings.climate];
@@ -261,16 +264,16 @@ export function calculate(
       );
     }
     if (c.kind === "roof" && l === 2)
-      solar = settings.climate === "miami" ? 24500 : 21000;
+      solar = ((settings.climate === "miami" ? 24500 : 21000) * c.area) / 240;
   }
   const heat = (ua * hdd * 24) / 1000,
-    cool = (ua * cdd * 24) / 1000 + 12000 + cdd * 8;
+    cool = (ua * cdd * 24) / 1000 + (12000 + cdd * 8) * scale;
   const hp = plan.heating === 2,
     efficiency = plan.heating === 1 ? 0.84 : 0.72;
   const gas = hp ? 0 : heat / efficiency;
   const electric = Math.max(
     0,
-    12000 +
+    12000 * scale +
       cool / (plan.cooling === 2 ? 4.2 : plan.cooling === 1 ? 2.8 : 2.4) +
       (hp ? heat / (settings.climate === "chicago" ? 2.6 : 3) : 0) -
       solar,

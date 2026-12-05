@@ -11,25 +11,26 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@deck.gl/core": "9.4.2",
+    "@deck.gl/geo-layers": "9.4.2",
+    "@deck.gl/layers": "9.4.2",
+    "@loaders.gl/3d-tiles": "4.5.5",
+    "@react-three/drei": "10.7.6",
+    "@react-three/fiber": "9.4.0",
+    "lucide-react": "0.468.0",
+    "maplibre-gl": "6.21.0",
     "react": "19.2.0",
     "react-dom": "19.2.0",
-    "three": "0.181.2",
-    "@react-three/fiber": "9.4.0",
-    "@react-three/drei": "10.7.6",
-    "lucide-react": "0.468.0",
-    "@deck.gl/core": "9.4.2",
-    "@deck.gl/layers": "9.4.2",
-    "@deck.gl/geo-layers": "9.4.2",
-    "@loaders.gl/3d-tiles": "4.5.5"
+    "three": "0.181.2"
   },
   "devDependencies": {
-    "typescript": "5.9.3",
-    "vite": "7.3.8",
-    "@vitejs/plugin-react": "5.1.1",
+    "@playwright/test": "1.56.1",
     "@types/react": "19.2.2",
     "@types/react-dom": "19.2.2",
     "@types/three": "0.181.0",
-    "@playwright/test": "1.56.1"
+    "@vitejs/plugin-react": "5.1.1",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
   },
   "overrides": {
     "fflate": "0.8.3",

@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-test("Maps JavaScript renderer loads, accepts a replacement key, and links clicked coordinates", async ({
+test("Google key replacement and map clicks resolve actual NYC geometry", async ({
   page,
 }) => {
   let requests = 0;
@@ -8,17 +8,15 @@ test("Maps JavaScript renderer loads, accepts a replacement key, and links click
     return route.fulfill({
       status: 200,
       contentType: "text/javascript",
-      body: `
- class DemoMap extends HTMLElement { connectedCallback(){this.innerHTML='<button>Inspect sampled location</button>';this.querySelector('button').onclick=()=>{const e=new Event('gmp-click');e.position={lat:40.787,lng:-73.9754};this.dispatchEvent(e)};setTimeout(()=>{const e=new Event('gmp-steadychange');e.isSteady=true;this.dispatchEvent(e)},20)} }
- customElements.define('gmp-map-3d',DemoMap);
- window.google={maps:{importLibrary:async()=>({Map3DElement:DemoMap})}};
- window.initFormaMap();`,
+      body: `class DemoMap extends HTMLElement{connectedCallback(){this.innerHTML='<button>Inspect sampled location</button>';this.querySelector('button').onclick=()=>{const e=new Event('gmp-click');e.position={lat:40.7484,lng:-73.9857};this.dispatchEvent(e)};setTimeout(()=>{const e=new Event('gmp-steadychange');e.isSteady=true;this.dispatchEvent(e)},20)}}customElements.define('gmp-map-3d',DemoMap);window.google={maps:{importLibrary:async()=>({Map3DElement:DemoMap})}};window.initFormaMap();`,
     });
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Map settings", exact: true }).click();
   await page.getByLabel("Google Maps browser API key").fill("test-demo-key");
-  await page.getByRole("button", { name: "Connect map", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Connect Google 3D", exact: true })
+    .click();
   await expect(page.locator("[data-map-status]")).toHaveAttribute(
     "data-map-status",
     "loaded",
@@ -28,7 +26,9 @@ test("Maps JavaScript renderer loads, accepts a replacement key, and links click
   await page
     .getByLabel("Google Maps browser API key")
     .fill("test-replacement-key");
-  await page.getByRole("button", { name: "Connect map", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Connect Google 3D", exact: true })
+    .click();
   await expect(page.locator("[data-map-status]")).toHaveAttribute(
     "data-map-status",
     "loaded",
@@ -45,13 +45,38 @@ test("Maps JavaScript renderer loads, accepts a replacement key, and links click
     .frameLocator('iframe[title="Google photorealistic 3D map"]')
     .getByRole("button", { name: "Inspect sampled location" })
     .click();
-  await expect(
-    page.getByRole("heading", { name: "A closer look. A better building." }),
-  ).toBeVisible();
-  await expect(page.locator(".viewport-bottom")).toContainText(
-    "40.7870, -73.9754",
+  await expect(page.locator(".inspection-stage")).toHaveAttribute(
+    "data-building-bin",
+    "1015862",
   );
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
     "test-replacement-key",
+  );
+});
+test("Google authorization errors preserve a working building atlas", async ({
+  page,
+}) => {
+  await page.route("https://maps.googleapis.com/maps/api/js?**", (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: "text/javascript",
+      body: "window.gm_authFailure();",
+    }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Map settings", exact: true }).click();
+  await page.getByLabel("Google Maps browser API key").fill("test-denied-key");
+  await page
+    .getByRole("button", { name: "Connect Google 3D", exact: true })
+    .click();
+  await expect(page.locator(".map-message")).toContainText(/denied/);
+  await page
+    .getByRole("button", { name: "Building atlas", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Explore an example" }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
+    "test-denied-key",
   );
 });

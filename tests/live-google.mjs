@@ -34,7 +34,7 @@ page.on("response", (r) => {
 });
 try {
   await page.goto("http://127.0.0.1:5173");
-  await page.getByRole("button", { name: /Google Maps/ }).click();
+  await page.getByRole("button", { name: "Google 3D", exact: true }).click();
   await page.waitForFunction(
     () => {
       const s = document
@@ -55,14 +55,51 @@ try {
     await page
       .frameLocator('iframe[title="Google photorealistic 3D map"]')
       .locator("gmp-map-3d")
-      .click({ position: { x: 400, y: 300 } });
-    await expect(
-      page.getByRole("heading", { name: "A closer look. A better building." }),
-    ).toBeVisible();
-    locationLinked = await page
-      .locator(".viewport-bottom")
-      .innerText()
-      .then((t) => /40\.\d+, -73\.\d+/.test(t));
+      .evaluate((el) => {
+        el.addEventListener("gmp-click", (e) => {
+          const p = e.position;
+          el.setAttribute(
+            "data-last-click",
+            JSON.stringify(
+              p
+                ? {
+                    lat: typeof p.lat === "function" ? p.lat() : p.lat,
+                    lng: typeof p.lng === "function" ? p.lng() : p.lng,
+                  }
+                : null,
+            ),
+          );
+        });
+      });
+    for (const position of [
+      { x: 400, y: 300 },
+      { x: 600, y: 400 },
+      { x: 800, y: 500 },
+      { x: 900, y: 400 },
+    ]) {
+      await page
+        .frameLocator('iframe[title="Google photorealistic 3D map"]')
+        .locator("gmp-map-3d")
+        .click({ position });
+      await page.waitForTimeout(2000);
+      if (await page.locator(".inspection-stage").count()) break;
+    }
+    if (!(await page.locator(".inspection-stage").count()))
+      console.log(
+        JSON.stringify({
+          toast: await page.getByRole("status").allTextContents(),
+          lastClick: await page
+            .frameLocator('iframe[title="Google photorealistic 3D map"]')
+            .locator("gmp-map-3d")
+            .getAttribute("data-last-click"),
+        }),
+      );
+    await expect(page.locator(".inspection-stage")).toBeVisible({
+      timeout: 12000,
+    });
+    locationLinked = /^\d+$/.test(
+      await page.locator(".inspection-stage").getAttribute("data-building-bin"),
+    );
     if (!locationLinked) process.exitCode = 1;
   }
   console.log(

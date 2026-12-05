@@ -1,458 +1,464 @@
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, type ThreeEvent } from "@react-three/fiber";
-import { OrbitControls, ContactShadows, Grid, Html } from "@react-three/drei";
+import {
+  OrbitControls,
+  Environment,
+  Lightformer,
+  ContactShadows,
+} from "@react-three/drei";
 import * as THREE from "three";
+import type { BuildingModel, Edge } from "../lib/buildings";
 import type { Plan } from "../simulation";
 type Props = {
-  focused: boolean;
+  model: BuildingModel;
   selected: string[];
   onSelect: (id: string, multi: boolean) => void;
-  onFocus: () => void;
   explode: boolean;
   thermal: boolean;
   plan: Plan;
   reset: number;
-  zoom: number;
 };
-function brickTexture() {
-  const c = document.createElement("canvas");
-  c.width = 512;
-  c.height = 512;
-  const ctx = c.getContext("2d")!;
-  ctx.fillStyle = "#ada092";
-  ctx.fillRect(0, 0, 512, 512);
+function masonryTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1024;
+  canvas.height = 1024;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#786e63";
+  ctx.fillRect(0, 0, 1024, 1024);
   for (let y = 0; y < 32; y++)
     for (let x = -1; x < 9; x++) {
-      const tone = 148 + ((x * 13 + y * 29) % 35);
-      ctx.fillStyle = `rgb(${tone + 18},${tone + 4},${tone - 11})`;
-      ctx.fillRect(x * 64 + (y % 2) * 32 + 1, y * 16 + 1, 62, 14);
+      const v = 90 + Math.abs((x * 37 + y * 19) % 32);
+      ctx.fillStyle = `rgb(${v + 20},${v + 4},${v - 10})`;
+      ctx.fillRect(x * 128 + (y % 2) * 64 + 2, y * 32 + 2, 124, 28);
+      for (let k = 0; k < 8; k++) {
+        ctx.fillStyle = `rgba(20,14,10,${0.03 + k * 0.004})`;
+        ctx.fillRect(
+          x * 128 + (y % 2) * 64 + ((k * 31 + y * 7) % 120),
+          y * 32 + ((k * 7) % 27),
+          4,
+          2,
+        );
+      }
     }
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(2, 2);
+  const t = new THREE.CanvasTexture(canvas);
   t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 8;
   return t;
 }
-function Part({
-  id,
-  position,
-  size,
-  color = "#aa9b87",
-  children,
+function shapeOf(polygon: [number, number][][]) {
+  const shape = new THREE.Shape(
+    polygon[0].map(([x, z]) => new THREE.Vector2(x, -z)),
+  );
+  for (const hole of polygon.slice(1))
+    shape.holes.push(
+      new THREE.Path(hole.map(([x, z]) => new THREE.Vector2(x, -z))),
+    );
+  return shape;
+}
+function Wall({
+  edge,
   texture,
-  ...props
-}: Props & {
-  id: string;
-  position: [number, number, number];
-  size: [number, number, number];
-  color?: string;
-  children?: React.ReactNode;
-  texture?: THREE.Texture;
-}) {
-  const [hover, setHover] = useState(false);
-  const active = props.selected.includes(id),
-    upgraded = !!props.plan[id];
-  const tint = active
-    ? "#a4d95e"
-    : hover
-      ? "#c7ddad"
-      : props.thermal
-        ? id.startsWith("window")
-          ? "#e77c4f"
-          : id.startsWith("wall")
-            ? "#d8b878"
-            : "#74a9b3"
-        : upgraded
-          ? "#d8e3c1"
-          : color;
+  ...p
+}: Props & { edge: Edge; texture: THREE.Texture }) {
+  const [hover, setHover] = useState(false),
+    active = p.selected.includes(edge.id),
+    upgraded = !!p.plan[edge.id],
+    gap = p.explode ? Math.min(p.model.width, p.model.depth) * 0.14 : 0;
+  const map = useMemo(() => {
+    const t = texture.clone();
+    t.repeat.set(edge.length / 4, p.model.height / 4);
+    return t;
+  }, [texture, edge, p.model.height]);
+  useEffect(() => () => map.dispose(), [map]);
   return (
-    <group position={position}>
-      <mesh
-        castShadow
-        receiveShadow
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          setHover(true);
-          document.body.style.cursor = "pointer";
-        }}
-        onPointerOut={() => {
-          setHover(false);
-          document.body.style.cursor = "auto";
-        }}
-        onClick={(e: ThreeEvent<MouseEvent>) => {
-          e.stopPropagation();
-          if (!props.focused) props.onFocus();
-          else props.onSelect(id, e.shiftKey || e.ctrlKey || e.metaKey);
-        }}
-      >
-        <boxGeometry args={size} />
-        <meshStandardMaterial
-          color={tint}
-          map={!active && !props.thermal ? texture : undefined}
-          roughness={id.startsWith("window") ? 0.18 : 0.83}
-          metalness={id.startsWith("window") ? 0.45 : 0.06}
-          emissive={active ? "#4d791c" : "#000000"}
-          emissiveIntensity={active ? 0.25 : 0}
-        />
-        {active && (
-          <lineSegments>
-            <edgesGeometry args={[new THREE.BoxGeometry(...size)]} />
-            <lineBasicMaterial color="#ddff8e" />
-          </lineSegments>
-        )}
-      </mesh>
-      {children}
-    </group>
+    <mesh
+      castShadow
+      receiveShadow
+      position={[
+        (edge.a[0] + edge.b[0]) / 2 + edge.normal[0] * gap,
+        p.model.height / 2,
+        (edge.a[1] + edge.b[1]) / 2 + edge.normal[1] * gap,
+      ]}
+      rotation={[0, edge.angle, 0]}
+      onClick={(e) => {
+        e.stopPropagation();
+        p.onSelect(edge.id, e.shiftKey || e.ctrlKey || e.metaKey);
+      }}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        setHover(true);
+      }}
+      onPointerOut={() => setHover(false)}
+    >
+      <boxGeometry args={[edge.length, p.model.height, 0.18]} />
+      <meshStandardMaterial
+        map={
+          p.model.material === "masonry" && !p.thermal && !upgraded
+            ? map
+            : undefined
+        }
+        bumpMap={p.model.material === "masonry" ? map : undefined}
+        bumpScale={0.035}
+        color={
+          p.thermal
+            ? "#be7045"
+            : active
+              ? "#bda470"
+              : hover
+                ? "#b3a48a"
+                : upgraded
+                  ? "#c1c3b7"
+                  : p.model.material === "glass"
+                    ? "#425762"
+                    : "#afa292"
+        }
+        roughness={p.model.material === "glass" ? 0.28 : 0.9}
+        metalness={p.model.material === "glass" ? 0.6 : 0.03}
+        emissive={active ? "#926020" : "#000000"}
+        emissiveIntensity={active ? 0.25 : 0}
+      />
+    </mesh>
   );
 }
-function Building(props: Props) {
-  const tex = useMemo(brickTexture, []);
-  useEffect(() => () => tex.dispose(), [tex]);
-  const p = props;
-  const gap = p.explode ? 2.1 : 0;
+function Windows(p: Props) {
+  const glass = useRef<THREE.InstancedMesh>(null),
+    trim = useRef<THREE.InstancedMesh>(null),
+    [hover, setHover] = useState(-1);
+  useEffect(() => {
+    const dummy = new THREE.Object3D(),
+      color = new THREE.Color(),
+      gap = p.explode ? Math.min(p.model.width, p.model.depth) * 0.14 : 0;
+    for (let i = 0; i < p.model.windows.length; i++) {
+      const w = p.model.windows[i];
+      dummy.position.set(w.x + w.normal[0] * gap, w.y, w.z + w.normal[1] * gap);
+      dummy.rotation.set(0, w.angle, 0);
+      dummy.scale.set(w.width, w.height, 0.13);
+      dummy.updateMatrix();
+      glass.current?.setMatrixAt(i, dummy.matrix);
+      const active = p.selected.includes(w.id);
+      color.set(
+        p.thermal
+          ? "#d17950"
+          : active
+            ? "#ecc47b"
+            : hover === i
+              ? "#a9b7af"
+              : p.plan[w.id]
+                ? "#789783"
+                : "#273f49",
+      );
+      glass.current?.setColorAt(i, color);
+      dummy.position.x -= w.normal[0] * 0.035;
+      dummy.position.z -= w.normal[1] * 0.035;
+      dummy.scale.set(w.width + 0.11, w.height + 0.11, 0.1);
+      dummy.updateMatrix();
+      trim.current?.setMatrixAt(i, dummy.matrix);
+    }
+    if (glass.current) {
+      glass.current.instanceMatrix.needsUpdate = true;
+      if (glass.current.instanceColor)
+        glass.current.instanceColor.needsUpdate = true;
+      glass.current.computeBoundingSphere();
+    }
+    if (trim.current) {
+      trim.current.instanceMatrix.needsUpdate = true;
+      trim.current.computeBoundingSphere();
+    }
+  }, [p.model, p.selected, p.explode, p.plan, p.thermal, hover]);
   return (
-    <group position={[0, 0, 0]}>
-      <Part
-        {...p}
-        id="foundation"
-        position={[0, 0.3, 0]}
-        size={[10.5, 0.6, 8.5]}
-        color="#a9aaa0"
-      />
-      <Part
-        {...p}
-        id="wall-0"
-        position={[0, 7, 4 + gap]}
-        size={[10, 13, 0.42]}
-        texture={tex}
-      />
-      <Part
-        {...p}
-        id="wall-1"
-        position={[0, 7, -4 - gap]}
-        size={[10, 13, 0.42]}
-        texture={tex}
-      />
-      <Part
-        {...p}
-        id="wall-2"
-        position={[5 + gap, 7, 0]}
-        size={[0.42, 13, 8]}
-        texture={tex}
-      />
-      <Part
-        {...p}
-        id="wall-3"
-        position={[-5 - gap, 7, 0]}
-        size={[0.42, 13, 8]}
-        texture={tex}
-      />
-      {/* Structural core and floor plates remain visible when the envelope is expanded. */}
-      {Array.from({ length: 5 }, (_, f) => (
+    <>
+      <instancedMesh
+        ref={trim}
+        args={[undefined, undefined, p.model.windows.length]}
+        castShadow
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshStandardMaterial
+          color={p.model.material === "glass" ? "#5b6364" : "#968c79"}
+          roughness={0.55}
+          metalness={0.5}
+        />
+      </instancedMesh>
+      <instancedMesh
+        ref={glass}
+        args={[undefined, undefined, p.model.windows.length]}
+        onPointerMove={(e) => {
+          e.stopPropagation();
+          setHover(e.instanceId ?? -1);
+        }}
+        onPointerOut={() => setHover(-1)}
+        onClick={(e: ThreeEvent<MouseEvent>) => {
+          e.stopPropagation();
+          if (e.instanceId !== undefined)
+            p.onSelect(
+              p.model.windows[e.instanceId].id,
+              e.shiftKey || e.ctrlKey || e.metaKey,
+            );
+        }}
+      >
+        <boxGeometry args={[1, 1, 1]} />
+        <meshPhysicalMaterial
+          metalness={0.55}
+          roughness={0.16}
+          clearcoat={1}
+          clearcoatRoughness={0.05}
+          envMapIntensity={1.5}
+        />
+      </instancedMesh>
+    </>
+  );
+}
+function Model(p: Props) {
+  const texture = useMemo(masonryTexture, []);
+  useEffect(() => () => texture.dispose(), [texture]);
+  const shapes = useMemo(() => p.model.polygons.map(shapeOf), [p.model]);
+  const gap = p.explode ? Math.min(p.model.height * 0.12, 12) : 0;
+  const select = (id: string) => (e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    p.onSelect(id, e.shiftKey || e.ctrlKey || e.metaKey);
+  };
+  const longest = p.model.edges
+    .filter((e) => !e.courtyard)
+    .sort((a, b) => b.length - a.length)[0];
+  return (
+    <group>
+      {shapes.map((shape, i) => (
+        <group key={i}>
+          <mesh
+            position={[0, 0.12, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            receiveShadow
+            onClick={select("foundation")}
+          >
+            <extrudeGeometry
+              args={[shape, { depth: 0.3, bevelEnabled: false }]}
+            />
+            <meshStandardMaterial
+              color={p.selected.includes("foundation") ? "#d6ac67" : "#696c66"}
+              roughness={0.96}
+            />
+          </mesh>
+          <mesh
+            position={[0, p.model.height + gap, 0]}
+            rotation={[-Math.PI / 2, 0, 0]}
+            castShadow
+            receiveShadow
+            onClick={select("roof")}
+          >
+            <extrudeGeometry
+              args={[shape, { depth: 0.2, bevelEnabled: false }]}
+            />
+            <meshStandardMaterial
+              color={
+                p.thermal
+                  ? "#75979c"
+                  : p.selected.includes("roof")
+                    ? "#c6a36a"
+                    : p.plan.roof
+                      ? "#8c9a89"
+                      : "#555952"
+              }
+              roughness={0.95}
+            />
+          </mesh>
+        </group>
+      ))}
+      {p.model.edges.map((edge) => (
+        <Wall key={edge.id} {...p} edge={edge} texture={texture} />
+      ))}
+      <Windows {...p} />
+      {p.model.edges.map((e) => (
         <mesh
-          key={`floor${f}`}
-          position={[0, 0.7 + f * 3.1, 0]}
-          receiveShadow
+          key={`parapet-${e.id}`}
+          position={[
+            (e.a[0] + e.b[0]) / 2,
+            p.model.height + gap + 0.26,
+            (e.a[1] + e.b[1]) / 2,
+          ]}
+          rotation={[0, e.angle, 0]}
           castShadow
+          onClick={select("roof")}
         >
-          <boxGeometry args={[10.25, 0.18, 8.25]} />
-          <meshStandardMaterial color="#d5d1c6" roughness={0.9} />
+          <boxGeometry args={[e.length, 0.4, 0.22]} />
+          <meshStandardMaterial color="#aaa294" roughness={0.87} />
         </mesh>
       ))}
-      {Array.from({ length: 64 }, (_, i) => {
-        const side = Math.floor(i / 16),
-          col = i % 4,
-          row = Math.floor((i % 16) / 4),
-          x = -3.55 + col * 2.35,
-          y = 2.25 + row * 3.1;
-        const pos: [number, number, number] =
-          side === 0
-            ? [x, y, 4.27 + gap]
-            : side === 1
-              ? [x, y, -4.27 - gap]
-              : side === 2
-                ? [5.27 + gap, y, -2.8 + col * 1.85]
-                : [-5.27 - gap, y, -2.8 + col * 1.85];
-        return (
-          <group key={i}>
-            <Part
-              {...p}
-              id={`window-${i}`}
-              position={pos}
-              size={side < 2 ? [1.2, 1.85, 0.12] : [0.12, 1.85, 1.15]}
-              color="#486269"
-            />
-            <mesh position={pos}>
-              <boxGeometry
-                args={side < 2 ? [1.32, 1.98, 0.08] : [0.08, 1.98, 1.28]}
-              />
-              <meshStandardMaterial color="#d2c8b6" wireframe />
-            </mesh>
-            <mesh position={[pos[0], y - 0.98, pos[2]]} castShadow>
-              <boxGeometry
-                args={side < 2 ? [1.52, 0.12, 0.35] : [0.35, 0.12, 1.48]}
-              />
-              <meshStandardMaterial color="#ded7c8" />
-            </mesh>
-          </group>
-        );
-      })}
-      <Part
-        {...p}
-        id="roof"
-        position={[0, 13.65 + (p.explode ? 3 : 0), 0]}
-        size={[10.55, 0.35, 8.55]}
-        color={p.plan.roof ? "#ccd7bd" : "#c5c6b8"}
-      >
-        {[-4.1, 4.1].map((z) => (
-          <mesh key={z} position={[0, 0.24, z]} castShadow>
-            <boxGeometry args={[10.6, 0.45, 0.22]} />
-            <meshStandardMaterial color="#d8d4c8" />
-          </mesh>
-        ))}
-        {[-5.15, 5.15].map((x) => (
-          <mesh key={x} position={[x, 0.24, 0]} castShadow>
-            <boxGeometry args={[0.22, 0.45, 8.25]} />
-            <meshStandardMaterial color="#d8d4c8" />
-          </mesh>
-        ))}
-        {p.plan.roof === 2 &&
-          Array.from({ length: 8 }, (_, i) => (
+      {longest && (
+        <mesh
+          position={[
+            (longest.a[0] + longest.b[0]) / 2 + longest.normal[0] * 0.19,
+            1.3,
+            (longest.a[1] + longest.b[1]) / 2 + longest.normal[1] * 0.19,
+          ]}
+          rotation={[0, longest.angle, 0]}
+          onClick={select("door-0")}
+        >
+          <boxGeometry args={[1.7, 2.6, 0.2]} />
+          <meshStandardMaterial
+            color={p.selected.includes("door-0") ? "#d6ae6b" : "#273a3d"}
+            metalness={0.45}
+            roughness={0.25}
+          />
+        </mesh>
+      )}
+      {["heating", "cooling"].map((id, i) => (
+        <mesh
+          key={id}
+          position={[
+            p.model.roofAnchor[0] + (i - 0.5) * 3.5,
+            p.explode && id === "heating" ? 2 : p.model.height + gap + 0.6,
+            p.model.roofAnchor[1],
+          ]}
+          castShadow
+          onClick={select(id)}
+        >
+          <boxGeometry
+            args={[
+              Math.max(1.2, Math.min(3, p.model.width * 0.08)),
+              1.1,
+              Math.max(1.2, Math.min(3, p.model.depth * 0.08)),
+            ]}
+          />
+          <meshStandardMaterial
+            color={p.selected.includes(id) ? "#d6ae6b" : "#7e8580"}
+            roughness={0.6}
+            metalness={0.6}
+          />
+        </mesh>
+      ))}
+      {p.plan.roof === 2 && shapes.length > 0 && (
+        <group
+          position={[
+            p.model.roofAnchor[0],
+            p.model.height + gap + 0.55,
+            p.model.roofAnchor[1],
+          ]}
+        >
+          {Array.from({ length: 6 }, (_, i) => (
             <mesh
               key={i}
-              position={[-3 + (i % 4) * 1.9, 0.5, 1 + Math.floor(i / 4) * 1.7]}
-              rotation={[-0.18, 0, 0]}
-              castShadow
+              position={[((i % 3) - 1) * 2, 0, Math.floor(i / 3) * 1.4]}
+              rotation={[-0.12, 0, 0]}
+              onClick={select("roof")}
             >
-              <boxGeometry args={[1.65, 0.12, 1.35]} />
-              <meshStandardMaterial
-                color="#273e55"
-                metalness={0.6}
-                roughness={0.15}
+              <boxGeometry args={[1.8, 0.08, 1.15]} />
+              <meshPhysicalMaterial
+                color="#142733"
+                metalness={0.7}
+                roughness={0.12}
               />
             </mesh>
           ))}
-      </Part>
-      <Part
-        {...p}
-        id="cooling"
-        position={[2, 14.35 + (p.explode ? 4 : 0), -1.8]}
-        size={[2.4, 1.1, 1.8]}
-        color="#85928d"
-      >
-        <mesh position={[0, 0.56, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <cylinderGeometry args={[0.55, 0.55, 0.04, 28]} />
-          <meshStandardMaterial color="#3f4c49" />
-        </mesh>
-      </Part>
-      <Part
-        {...p}
-        id="heating"
-        position={[-2.5, p.explode ? 2.5 : 14.4, -1.8]}
-        size={[1.8, 1.3, 1.6]}
-        color={p.plan.heating === 2 ? "#afc9a3" : "#90978f"}
-      >
-        <mesh position={[0, 0.7, 0]}>
-          <cylinderGeometry args={[0.18, 0.18, 0.7, 16]} />
-          <meshStandardMaterial color="#666d65" />
-        </mesh>
-      </Part>
-      <Part
-        {...p}
-        id="door-0"
-        position={[0, 1.4, 4.35 + gap]}
-        size={[1.3, 2.2, 0.18]}
-        color="#384b43"
-      />
-      <Part
-        {...p}
-        id="door-1"
-        position={[0, 1.4, -4.35 - gap]}
-        size={[1.3, 2.2, 0.18]}
-        color="#384b43"
-      />
-      <mesh position={[0, 0.75, 4.8 + gap]} receiveShadow>
-        <boxGeometry args={[2.3, 0.12, 1]} />
-        <meshStandardMaterial color="#d0cdc2" />
-      </mesh>
-      {!p.focused && (
-        <Html position={[0, 16, 0]} center>
-          <button className="scene-pin" onClick={p.onFocus}>
-            <span className="pin-dot" /> Explore this building <span>＋</span>
-          </button>
-        </Html>
+        </group>
       )}
     </group>
   );
 }
-function Context({ focused }: { focused: boolean }) {
-  return (
-    <group visible={!focused}>
-      {Array.from({ length: 14 }, (_, i) => {
-        const x = i < 7 ? -19 : 19,
-          z = -30 + (i % 7) * 10,
-          h = 5 + ((i * 7) % 11);
-        return (
-          <group key={i} position={[x, 0, z]}>
-            <mesh position={[0, h / 2, 0]} castShadow receiveShadow>
-              <boxGeometry args={[9, h, 7.4]} />
-              <meshStandardMaterial
-                color={i % 2 ? "#d4d5cd" : "#c5c9be"}
-                roughness={0.92}
-              />
-            </mesh>
-            <mesh position={[0, h + 0.1, 0]}>
-              <boxGeometry args={[9.3, 0.25, 7.7]} />
-              <meshStandardMaterial color="#e2e3da" />
-            </mesh>
-          </group>
-        );
-      })}
-      <mesh position={[0, -0.08, 0]} receiveShadow>
-        <boxGeometry args={[23, 0.12, 90]} />
-        <meshStandardMaterial color="#b8c1b9" />
-      </mesh>
-      {Array.from({ length: 10 }, (_, i) => (
-        <mesh key={i} position={[9, 0.01, -35 + i * 8]}>
-          <boxGeometry args={[0.12, 0.02, 3]} />
-          <meshStandardMaterial color="#f4f1df" />
-        </mesh>
-      ))}
-      {[-12, 12].map((x) => (
-        <group key={x}>
-          {Array.from({ length: 7 }, (_, i) => (
-            <group key={i} position={[x, 0, -27 + i * 10]}>
-              <mesh position={[0, 1.1, 0]} castShadow>
-                <cylinderGeometry args={[0.1, 0.15, 2.2, 7]} />
-                <meshStandardMaterial color="#7a7561" />
-              </mesh>
-              <mesh position={[0, 2.9, 0]} castShadow>
-                <icosahedronGeometry args={[1.3, 2]} />
-                <meshStandardMaterial color="#82996d" roughness={1} />
-              </mesh>
-            </group>
-          ))}
-        </group>
-      ))}
-    </group>
-  );
-}
-function CameraRig({
-  focused,
-  reset,
-  zoom,
-}: {
-  focused: boolean;
-  reset: number;
-  zoom: number;
-}) {
+function Camera({ model, reset }: { model: BuildingModel; reset: number }) {
   const controls = useRef<any>(null),
-    first = useRef(true);
-  const destination = useRef(new THREE.Vector3(28, 24, 31));
+    destination = useRef(new THREE.Vector3()),
+    moving = useRef(true);
+  const target = useMemo(
+    () => [0, model.height * 0.44, 0] as [number, number, number],
+    [model],
+  );
   useEffect(() => {
+    const radius = Math.max(model.height, model.width, model.depth);
     destination.current.set(
-      ...((focused ? [22, 20, 26] : [31, 30, 39]) as [number, number, number]),
+      radius * 1.05,
+      model.height * 0.8 + radius * 0.35,
+      radius * 1.35,
     );
-    destination.current.multiplyScalar(zoom);
-    first.current = true;
-  }, [focused, reset, zoom]);
+    moving.current = true;
+  }, [model, reset]);
   useFrame(({ camera }, dt) => {
-    if (first.current) {
-      camera.position.lerp(destination.current, 1 - Math.exp(-dt * 4));
-      if (camera.position.distanceTo(destination.current) < 0.08)
-        first.current = false;
+    if (moving.current) {
+      camera.position.lerp(destination.current, 1 - Math.exp(-dt * 5));
+      if (camera.position.distanceTo(destination.current) < 0.05)
+        moving.current = false;
       controls.current?.update();
     }
   });
   return (
     <OrbitControls
       ref={controls}
-      target={[0, 6, 0]}
-      makeDefault
-      minDistance={13}
-      maxDistance={100}
-      maxPolarAngle={Math.PI / 2.1}
-      onStart={() => {
-        first.current = false;
-      }}
+      target={target}
+      minDistance={Math.max(4, model.height * 0.2)}
+      maxDistance={Math.max(model.height, model.width, model.depth) * 7}
+      maxPolarAngle={Math.PI / 2.02}
+      onStart={() => (moving.current = false)}
       enableDamping
-      dampingFactor={0.08}
     />
   );
 }
-export default function BuildingScene(props: Props) {
+export default function BuildingScene(p: Props) {
+  const size = Math.max(p.model.height, p.model.width, p.model.depth);
   return (
     <Canvas
       shadows
       dpr={[1, 2]}
-      camera={{ position: [31, 30, 39], fov: 37, near: 0.1, far: 300 }}
+      camera={{
+        position: [size, size, size * 1.4],
+        fov: 40,
+        near: 0.1,
+        far: size * 30,
+      }}
       gl={{
+        alpha: true,
         antialias: true,
         toneMapping: THREE.ACESFilmicToneMapping,
-        toneMappingExposure: 1.15,
-      }}
-      onCreated={({ gl }) => {
-        gl.shadowMap.type = THREE.PCFSoftShadowMap;
+        toneMappingExposure: 1.2,
       }}
     >
-      <color attach="background" args={["#e7ebe4"]} />
-      <fog attach="fog" args={["#e7ebe4", 65, 155]} />
-      <ambientLight intensity={1.15} />
-      <hemisphereLight args={["#f6faf2", "#8e9a86", 1.6]} />
+      <ambientLight intensity={0.65} />
+      <hemisphereLight args={["#d4e3ee", "#394035", 1.5]} />
       <directionalLight
-        position={[-17, 33, 20]}
-        intensity={3.1}
+        position={[-size, 2 * size, size]}
+        intensity={3.2}
+        color="#ffe0ad"
         castShadow
         shadow-mapSize={[2048, 2048]}
-        shadow-camera-left={-45}
-        shadow-camera-right={45}
-        shadow-camera-top={45}
-        shadow-camera-bottom={-45}
-        shadow-bias={-0.0005}
+        shadow-camera-left={-size * 1.8}
+        shadow-camera-right={size * 1.8}
+        shadow-camera-top={size * 1.8}
+        shadow-camera-bottom={-size * 1.8}
+        shadow-camera-far={size * 7}
+        shadow-bias={-0.0002}
       />
       <directionalLight
-        position={[20, 15, -15]}
-        intensity={1.1}
-        color="#dae7f6"
+        position={[size, size, -size]}
+        intensity={1.5}
+        color="#c0dcf4"
       />
-      <Suspense fallback={null}>
-        <Building {...props} />
-        <Context focused={props.focused} />
-        <mesh
-          rotation={[-Math.PI / 2, 0, 0]}
-          position={[0, -0.16, 0]}
-          receiveShadow
-        >
-          <planeGeometry args={[260, 260]} />
-          <meshStandardMaterial color="#dce2d7" roughness={1} />
-        </mesh>
-        <Grid
-          position={[0, -0.14, 0]}
-          args={[180, 180]}
-          cellSize={2}
-          cellThickness={0.5}
-          cellColor="#c7cec2"
-          sectionSize={10}
-          sectionThickness={0.5}
-          sectionColor="#bfc8b9"
-          fadeDistance={100}
-          infiniteGrid
+      <Environment resolution={128} frames={1}>
+        <Lightformer
+          form="rect"
+          intensity={3}
+          color="#eff7ff"
+          scale={[25, 50, 1]}
+          position={[-40, 30, 30]}
+          rotation={[0, Math.PI / 3, 0]}
         />
-        <ContactShadows
-          position={[0, -0.1, 0]}
-          opacity={0.27}
-          scale={75}
-          blur={2.6}
-          far={24}
-          resolution={512}
-          frames={1}
+        <Lightformer
+          form="rect"
+          intensity={2}
+          color="#ffd8aa"
+          scale={[30, 50, 1]}
+          position={[40, 30, -20]}
+          rotation={[0, -Math.PI / 3, 0]}
         />
-      </Suspense>
-      <CameraRig
-        focused={props.focused}
-        reset={props.reset}
-        zoom={props.zoom}
+      </Environment>
+      <Model {...p} />
+      <ContactShadows
+        position={[0, -0.05, 0]}
+        opacity={0.55}
+        scale={size * 3}
+        blur={2.5}
+        far={size * 1.4}
+        frames={1}
       />
+      <Camera model={p.model} reset={p.reset} />
     </Canvas>
   );
 }
