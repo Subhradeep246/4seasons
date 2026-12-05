@@ -20,7 +20,7 @@ The building atlas works without an API key. Its 44,503-building Manhattan-focus
 - Select individual facade segments, windows, roof, entry, foundation, and assumed systems. Single selection, multi-select, groups, expanded envelope, camera orbit/reset, and illustrative heat-loss colors are available.
 - Adjust inferred facade appearance, component condition, climate and energy tariffs. Compare three intervention strategies and combined whole-building estimates.
 - Save scenarios on the device or export the selected building, source geometry, assumptions, and calculated results as JSON.
-- Use Google 3D for optional photorealistic geographic context. A click resolves the actual NYC footprint under the clicked point; points in roads or courtyards do not silently substitute a generic building.
+- With a configured key, Google 3D opens and loads automatically. Its renderer stays mounted while switching to the atlas or inspecting a building, retaining the map session and camera. Without a key, the building atlas is the opening view. Use Google 3D for photorealistic geographic context. A click resolves the actual NYC footprint under the clicked point; points in roads or courtyards do not silently substitute a generic building.
 
 ## Geometry versus inference
 
@@ -63,3 +63,4 @@ npm run test:e2e
 Tests cover geometry identity and height conversion, courtyard preservation, roof-equipment placement, changing component quantities, geometry-scaled energy estimates, combined upgrades, Google key scoping/errors/replacement, real map canvas picking, real component picking, translucent full-screen layout, scenario save/reload/export, climate sensitivity and mobile overflow.
 
 For live Google verification against a running preview with a configured key: `node tests/live-google.mjs`. It makes real Google requests and saves a screenshot; deterministic Google tests use a stub SDK. Build output is `dist/` for static hosting, and `.openai/hosting.json` retains the private Sites project identity. GitHub source runs independently of Sites.
+

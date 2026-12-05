@@ -1,5 +1,14 @@
 import { test, expect } from "@playwright/test";
 import fs from "node:fs";
+test.beforeEach(async ({ page }) => {
+  await page.route("https://maps.googleapis.com/maps/api/js?**", (r) =>
+    r.fulfill({
+      status: 200,
+      contentType: "text/javascript",
+      body: "window.gm_authFailure();",
+    }),
+  );
+});
 const data = JSON.parse(
   fs.readFileSync("public/data/nyc-buildings.geojson", "utf8"),
 );
@@ -9,6 +18,9 @@ test("full-screen atlas, building-matched model, multi-selection, simulation, sa
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Building atlas", exact: true })
+    .click();
   await expect(page.locator("[data-atlas-ready]")).toHaveAttribute(
     "data-atlas-ready",
     "true",
@@ -106,6 +118,9 @@ test("real atlas canvas clicks select the corresponding geometry rather than a g
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Building atlas", exact: true })
+    .click();
   await expect(page.locator("[data-atlas-ready]")).toHaveAttribute(
     "data-atlas-ready",
     "true",
@@ -143,6 +158,9 @@ test("physical inspection mesh picking highlights an individual facade, window o
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Building atlas", exact: true })
+    .click();
   await page.getByRole("button", { name: "Explore an example" }).click();
   await expect(page.locator(".inspection-stage canvas")).toBeVisible();
   await page.waitForTimeout(1500);
@@ -171,6 +189,9 @@ test("climate assumptions affect the selected-building baseline", async ({
   page,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Building atlas", exact: true })
+    .click();
   await page.getByRole("button", { name: "Explore an example" }).click();
   await expect(page.locator(".impact-bar strong").first()).toBeVisible();
   const before = await page.locator(".impact-bar strong").first().innerText();
@@ -191,6 +212,9 @@ test("mobile full-screen map and translucent panels remain usable without page o
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
+  await page
+    .getByRole("button", { name: "Building atlas", exact: true })
+    .click();
   await page.getByRole("button", { name: "Explore an example" }).click();
   await expect(page.locator(".building-panel")).toBeVisible();
   await page

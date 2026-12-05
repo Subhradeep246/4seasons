@@ -12,6 +12,23 @@ test("Google key replacement and map clicks resolve actual NYC geometry", async 
     });
   });
   await page.goto("/");
+  await expect(
+    page.getByRole("button", { name: "Google 3D", exact: true }),
+  ).toHaveClass(/active/);
+  await expect(page.locator("[data-map-status]")).toHaveAttribute(
+    "data-map-status",
+    "loaded",
+  );
+  const initialRequests = requests;
+  const originalFrame = await page.locator("iframe").elementHandle();
+  await page
+    .getByRole("button", { name: "Building atlas", exact: true })
+    .click();
+  await expect(page.locator("iframe")).toBeHidden();
+  expect(await originalFrame!.evaluate((el) => el.isConnected)).toBe(true);
+  await page.getByRole("button", { name: "Google 3D", exact: true }).click();
+  await expect(page.locator("iframe")).toBeVisible();
+  expect(requests).toBe(initialRequests);
   await page.getByRole("button", { name: "Map settings", exact: true }).click();
   await page.getByLabel("Google Maps browser API key").fill("test-demo-key");
   await page
@@ -21,7 +38,7 @@ test("Google key replacement and map clicks resolve actual NYC geometry", async 
     "data-map-status",
     "loaded",
   );
-  expect(requests).toBe(1);
+  expect(requests).toBe(initialRequests + 1);
   await page.getByRole("button", { name: "Map settings", exact: true }).click();
   await page
     .getByLabel("Google Maps browser API key")
@@ -33,7 +50,7 @@ test("Google key replacement and map clicks resolve actual NYC geometry", async 
     "data-map-status",
     "loaded",
   );
-  expect(requests).toBe(2);
+  expect(requests).toBe(initialRequests + 2);
   await page.evaluate(() =>
     window.postMessage(
       { channel: "forma-map", type: "pick", lat: 0, lng: 0 },
@@ -49,6 +66,14 @@ test("Google key replacement and map clicks resolve actual NYC geometry", async 
     "data-building-bin",
     "1015862",
   );
+  const inspectionFrame = await page.locator("iframe").elementHandle();
+  expect(await inspectionFrame!.evaluate((el) => el.isConnected)).toBe(true);
+  await expect(page.locator("iframe")).toBeHidden();
+  await page
+    .getByRole("button", { name: "Return to the city", exact: true })
+    .click();
+  await expect(page.locator("iframe")).toBeVisible();
+  expect(requests).toBe(initialRequests + 2);
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(
     "test-replacement-key",
   );

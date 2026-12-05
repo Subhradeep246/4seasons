@@ -118,7 +118,9 @@ export default function App() {
     [components, setComponents] = useState<Component[]>([]),
     [selected, setSelected] = useState<string[]>([]),
     [view, setView] = useState<"map" | "inspect">("map"),
-    [mapMode, setMapMode] = useState<"atlas" | "google">("atlas"),
+    [mapMode, setMapMode] = useState<"atlas" | "google">(() =>
+      import.meta.env.VITE_GOOGLE_MAPS_API_KEY ? "google" : "atlas",
+    ),
     [flyTo, setFlyTo] = useState<[number, number]>(),
     [atlasCount, setAtlasCount] = useState(0),
     [multi, setMulti] = useState(false),
@@ -432,8 +434,12 @@ export default function App() {
           </Suspense>
         </SceneBoundary>
       </div>
-      {mapMode === "google" && view === "map" && (
-        <div className="map-layer google-layer">
+      {apiKey && (
+        <div
+          className={`map-layer google-layer ${mapMode !== "google" || view !== "map" ? "map-concealed" : ""}`}
+          inert={mapMode !== "google" || view !== "map"}
+          aria-hidden={mapMode !== "google" || view !== "map"}
+        >
           <Suspense
             fallback={<div className="map-loading">Connecting Google 3D…</div>}
           >

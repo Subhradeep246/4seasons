@@ -34,7 +34,9 @@ page.on("response", (r) => {
 });
 try {
   await page.goto("http://127.0.0.1:5173");
-  await page.getByRole("button", { name: "Google 3D", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Google 3D", exact: true }),
+  ).toHaveClass(/active/);
   await page.waitForFunction(
     () => {
       const s = document
