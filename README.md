@@ -22,18 +22,18 @@ Open the URL printed by Vite. No backend or API key is required for the concept 
 - Simulate the combined package, preview selected upgrades, save scenarios locally, and export complete assumptions/results as JSON.
 - Responsive mobile workspace, with the component navigation accessible through the sidebar toggle.
 
-## Google Maps later
+## Google Maps and demo keys
 
-Click Google Maps and paste a browser key for the current session. It remains in memory and is never written to local storage. Alternatively:
+The default renderer uses Google's **Maps JavaScript API / maps3d**, supported by [Google Maps demo keys](https://developers.google.com/maps/demo-key). Click Map settings to paste or replace a browser key for the current session. Pasted keys remain in memory and are never written to local storage. Alternatively:
 
 ```sh
 cp .env.example .env.local
 # Set VITE_GOOGLE_MAPS_API_KEY in .env.local, then restart Vite.
 ```
 
-Enable Google's **Map Tiles API**, billing, and appropriate domain/referrer restrictions. Frontend keys are visible to browsers by design; restrict them to your app. Production environment variables are read at build time.
+For the default renderer, use a Maps demo key or a standard key with **Maps JavaScript API** enabled. Demo keys have daily quotas and are intended for prototyping; upgrade the Google project for production use. The optional **Direct 3D Tiles** renderer retains the BlindSpotNYC integration and requires **Map Tiles API** access with billing. These are separate services: a valid demo key can render JavaScript 3D while returning 403 for direct tile requests. Frontend keys are visible to browsers by design; restrict them to your app. Production environment variables are read at build time. The local `.env.local` and compiled `dist/` are ignored by Git.
 
-Google photorealistic 3D tiles provide geographic context. Clicking a map location links it to the concept inspection model. It does **not** extract the photographed building's BIM, construction materials, component conditions, or internal systems. Those require survey/BIM and energy data. Live Google loading needs a valid user-supplied key and remains a separate integration check.
+Google photorealistic 3D maps provide geographic context. Clicking a map location links it to the concept inspection model. It does **not** extract the photographed building's BIM, construction materials, component conditions, or internal systems. Those require survey/BIM and energy data. Google's own renderer displays provider attribution and controls. Each JavaScript map runs in a same-origin iframe so replacing a key starts a clean Google runtime. Messages validate both frame source and origin; the key is not included in the iframe URL.
 
 ## Source attribution
 
@@ -56,6 +56,6 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-End-to-end coverage includes real canvas pointer picking, isolation, group and multiple selection, condition editing, exploded/heat-loss views, scenario comparison, climate sensitivity, save/reload, export download, missing-key setup, and mobile overflow. Live paid Google tile access cannot be verified without your key.
+End-to-end coverage includes real canvas pointer picking, isolation, group and multiple selection, condition editing, exploded/heat-loss views, scenario comparison, climate sensitivity, save/reload, export download, map setup, mobile overflow, Google authorization errors, key replacement, frame-message origin/source checking, and map-location handoff. Deterministic Google SDK tests use a stub; `node tests/live-google.mjs` separately verifies a real configured key against a running local preview and captures a screenshot. Live Maps JavaScript 3D loading was verified with the supplied demo key; that key did not authorize the optional direct Map Tiles API.
 
 Build output is `dist/`, suitable for static hosting. `.openai/hosting.json` contains the private Sites project identity; the GitHub source also runs independently of Sites.

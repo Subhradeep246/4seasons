@@ -2,15 +2,15 @@ import { test, expect } from "@playwright/test";
 test("denied Google key has a recoverable error and is never persisted", async ({
   page,
 }) => {
-  await page.route("https://tile.googleapis.com/**", (route) =>
+  await page.route("https://maps.googleapis.com/maps/api/js?**", (route) =>
     route.fulfill({
-      status: 403,
-      contentType: "application/json",
-      body: '{"error":{"message":"Forbidden"}}',
+      status: 200,
+      contentType: "text/javascript",
+      body: "window.gm_authFailure();",
     }),
   );
   await page.goto("/");
-  await page.getByRole("button", { name: /Google Maps/ }).click();
+  await page.getByRole("button", { name: "Map settings", exact: true }).click();
   await page.getByLabel("Google Maps browser API key").fill("test-denied-key");
   await page.getByRole("button", { name: "Connect map", exact: true }).click();
   await expect(page.locator(".map-message")).toContainText(
@@ -118,11 +118,11 @@ test("climate sensitivity, missing Google key, filtering, and scenario persisten
   expect(await page.locator(".metrics strong").first().innerText()).not.toBe(
     before,
   );
-  await page.getByRole("button", { name: /Google Maps/ }).click();
+  await page.getByRole("button", { name: "Map settings", exact: true }).click();
   await expect(page.getByRole("dialog")).toContainText("Connect Google 3D.");
   await expect(
-    page.getByRole("button", { name: "Connect map" }),
-  ).toBeDisabled();
+    page.getByRole("combobox", { name: "Map renderer" }),
+  ).toHaveValue("javascript");
   await page.getByRole("button", { name: "Continue without a key" }).click();
   await expect(page.locator("canvas")).toBeVisible();
   await page.getByRole("textbox", { name: "Filter components" }).fill("roof");

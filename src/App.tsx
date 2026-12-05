@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import type { ReactNode } from "react";
+import type { GoogleRenderer } from "./components/GoogleContext";
 import {
   ArrowUpRight,
   Box,
@@ -144,6 +145,8 @@ export default function App() {
       import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "",
     ),
     [keyDraft, setKeyDraft] = useState(""),
+    [googleRenderer, setGoogleRenderer] =
+      useState<GoogleRenderer>("javascript"),
     [location, setLocation] = useState<[number, number] | null>(null);
   const chosen = components.filter((c) => selected.includes(c.id)),
     plan = useMemo(
@@ -504,6 +507,13 @@ export default function App() {
                     <MapPin size={15} /> Google Maps{" "}
                     {!apiKey && <span className="key-tag">API</span>}
                   </button>
+                  <button
+                    aria-label="Map settings"
+                    title="Map settings"
+                    onClick={() => setModal("maps")}
+                  >
+                    <Settings2 size={15} />
+                  </button>
                 </div>
                 <span className="render-quality">
                   <span /> HIGH QUALITY
@@ -518,6 +528,7 @@ export default function App() {
                   >
                     <GoogleContext
                       apiKey={apiKey}
+                      renderer={googleRenderer}
                       onInspect={(lat, lng) => {
                         setLocation([lat, lng]);
                         setMap(false);
@@ -1175,9 +1186,9 @@ export default function App() {
                 <span className="eyebrow">THE REAL-WORLD CONTEXT</span>
                 <h2>Connect Google 3D.</h2>
                 <p>
-                  The architectural workspace works without a key. Add your
-                  Google Maps key to explore photorealistic 3D tiles, using the
-                  tile-loading foundation from BlindSpotNYC.
+                  Use a Google Maps demo key with the Maps JavaScript 3D
+                  renderer. The original BlindSpotNYC direct tile renderer is
+                  also available for keys with Map Tiles API access.
                 </p>
                 <label className="field">
                   Google Maps browser API key
@@ -1190,10 +1201,11 @@ export default function App() {
                   />
                 </label>
                 <p className="callout">
-                  Enable the <strong>Map Tiles API</strong> and restrict the
-                  browser key to your app’s domain. The pasted key stays in
-                  memory for this session. Alternatively, set
-                  VITE_GOOGLE_MAPS_API_KEY in .env.local and restart.
+                  Demo keys support <strong>Maps JavaScript 3D</strong>; direct
+                  Map Tiles access requires a separately enabled, billed
+                  project. Restrict the browser key to your app’s domain. The
+                  pasted key stays in memory for this session. Alternatively,
+                  set VITE_GOOGLE_MAPS_API_KEY in .env.local and restart.
                 </p>
                 <p>
                   Google tiles supply exterior imagery, not individual BIM
@@ -1203,9 +1215,9 @@ export default function App() {
                 </p>
                 <button
                   className="primary"
-                  disabled={!keyDraft.trim()}
+                  disabled={!keyDraft.trim() && !apiKey}
                   onClick={() => {
-                    setApiKey(keyDraft.trim());
+                    if (keyDraft.trim()) setApiKey(keyDraft.trim());
                     setKeyDraft("");
                     setModal(null);
                     setMap(true);
@@ -1213,7 +1225,30 @@ export default function App() {
                 >
                   Connect map <MapPin size={16} />
                 </button>
-                <button className="text-button" onClick={() => setModal(null)}>
+                <label className="field">
+                  Map renderer
+                  <select
+                    aria-label="Map renderer"
+                    value={googleRenderer}
+                    onChange={(e) =>
+                      setGoogleRenderer(e.target.value as GoogleRenderer)
+                    }
+                  >
+                    <option value="javascript">
+                      Maps JavaScript 3D — demo key supported
+                    </option>
+                    <option value="tiles">
+                      Direct 3D Tiles — Map Tiles API required
+                    </option>
+                  </select>
+                </label>
+                <button
+                  className="text-button"
+                  onClick={() => {
+                    setMap(false);
+                    setModal(null);
+                  }}
+                >
                   Continue without a key
                 </button>
               </>

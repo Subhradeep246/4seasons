@@ -1,158 +1,116 @@
-// Adapted from BlindSpotNYC's GoogleMap.tsx. Only the Google tile foundation is retained.
-import { useEffect, useRef, useState } from "react";
-import { Deck, MapView } from "@deck.gl/core";
-import { Tile3DLayer } from "@deck.gl/geo-layers";
-import { Tiles3DLoader } from "@loaders.gl/3d-tiles";
-import { createGoogleTileFetch } from "../lib/googleTiles";
-import { attachMapZoomGuard } from "../lib/mapGestures";
-export default function GoogleContext({
-  apiKey,
-  onInspect,
-}: {
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+const GoogleTilesContext = lazy(() => import("./GoogleTilesContext"));
+export type GoogleRenderer = "javascript" | "tiles";
+type Props = {
   apiKey: string;
+  renderer?: GoogleRenderer;
   onInspect: (lat: number, lng: number) => void;
-}) {
-  const parent = useRef<HTMLDivElement>(null),
-    [error, setError] = useState(""),
-    [credits, setCredits] = useState(""),
-    [loaded, setLoaded] = useState(false);
-  const inspect = useRef(onInspect);
+};
+function JavaScriptMap({ apiKey, onInspect }: Props) {
+  const frame = useRef<HTMLIFrameElement>(null),
+    inspect = useRef(onInspect);
   inspect.current = onInspect;
+  const [status, setStatus] = useState("loading"),
+    [error, setError] = useState("");
   useEffect(() => {
-    if (!apiKey || !parent.current) return;
-    let deck: Deck<MapView> | undefined,
-      dead = false;
-    const fail = (reason: string) => {
-      if (!dead) setError(reason);
+    setStatus("loading");
+    setError("");
+    const timeout = window.setTimeout(() => {
+      setStatus("error");
+      setError(
+        "Google Maps is taking too long to load. Check the key's Maps JavaScript API access or try again.",
+      );
+    }, 45000);
+    const receive = (event: MessageEvent) => {
+      if (
+        event.origin !== window.location.origin ||
+        event.source !== frame.current?.contentWindow ||
+        event.data?.channel !== "forma-map"
+      )
+        return;
+      const data = event.data;
+      if (data.type === "ready")
+        frame.current?.contentWindow?.postMessage(
+          { channel: "forma-map", type: "configure", apiKey },
+          window.location.origin,
+        );
+      if (data.type === "loaded") {
+        clearTimeout(timeout);
+        setStatus("loaded");
+        setError("");
+      }
+      if (data.type === "error") {
+        clearTimeout(timeout);
+        setStatus("error");
+        setError(
+          typeof data.message === "string"
+            ? data.message
+            : "Google Maps could not load.",
+        );
+      }
+      if (
+        data.type === "pick" &&
+        Number.isFinite(data.lat) &&
+        Number.isFinite(data.lng) &&
+        Math.abs(data.lat) <= 90 &&
+        Math.abs(data.lng) <= 180
+      )
+        inspect.current(data.lat, data.lng);
     };
-    const googleFetch = createGoogleTileFetch(
-      apiKey,
-      window.location.origin,
-      false,
-      fail,
-    );
-    const timeout = window.setTimeout(
-      () =>
-        fail(
-          "Google tiles did not load. Check Map Tiles API access and key restrictions.",
-        ),
-      30000,
-    );
-    try {
-      deck = new Deck({
-        parent: parent.current,
-        views: new MapView({ repeat: false }),
-        width: parent.current.clientWidth,
-        height: parent.current.clientHeight,
-        initialViewState: {
-          latitude: 40.787,
-          longitude: -73.9754,
-          zoom: 17,
-          pitch: 55,
-          bearing: -25,
-        },
-        controller: true,
-        getCursor: () => "grab",
-        onClick: (info) => {
-          const [lng, lat] = info.coordinate ?? [];
-          if (lat != null && lng != null) inspect.current(lat, lng);
-        },
-        onError: () =>
-          fail(
-            "Unable to render Google 3D tiles. Check the key and browser WebGL support.",
-          ),
-        layers: [
-          new Tile3DLayer({
-            id: "google-3d",
-            data: "https://tile.googleapis.com/v1/3dtiles/root.json",
-            loader: Tiles3DLoader,
-            loadOptions: {
-              fetch: googleFetch,
-              tileset: {
-                maximumScreenSpaceError: 12,
-                maximumMemoryUsage: 512,
-                onTraversalComplete: (
-                  tiles: {
-                    content?: { gltf?: { asset?: { copyright?: string } } };
-                  }[],
-                ) => {
-                  if (!dead)
-                    setCredits(
-                      [
-                        ...new Set(
-                          tiles.flatMap(
-                            (t) =>
-                              t.content?.gltf?.asset?.copyright?.split(";") ??
-                              [],
-                          ),
-                        ),
-                      ].join("; "),
-                    );
-                  return tiles;
-                },
-              },
-            },
-            onTileLoad: () => {
-              window.clearTimeout(timeout);
-              if (!dead) {
-                setLoaded(true);
-                setError("");
-              }
-            },
-            onTileError: (_tile, url, message) => {
-              if (/401|403|429/i.test(`${url} ${message}`))
-                fail(
-                  "Google Maps access denied or quota exceeded. Update the API key.",
-                );
-            },
-          }),
-        ],
-      });
-    } catch {
-      fail("Google 3D requires a WebGL-capable browser.");
-    }
-    const resize = new ResizeObserver(() => {
-      if (parent.current)
-        deck?.setProps({
-          width: parent.current.clientWidth,
-          height: parent.current.clientHeight,
-        });
-    });
-    resize.observe(parent.current);
-    const detach = attachMapZoomGuard(parent.current);
+    window.addEventListener("message", receive);
+    const configure = () =>
+      frame.current?.contentWindow?.postMessage(
+        { channel: "forma-map", type: "configure", apiKey },
+        window.location.origin,
+      );
+    const element = frame.current;
+    element?.addEventListener("load", configure);
     return () => {
-      dead = true;
       clearTimeout(timeout);
-      detach();
-      resize.disconnect();
-      deck?.finalize();
+      window.removeEventListener("message", receive);
+      element?.removeEventListener("load", configure);
     };
   }, [apiKey]);
   return (
-    <div className="google-context">
-      <div ref={parent} className="google-surface" />
-      {!loaded && !error && (
+    <div className="google-context" data-map-status={status}>
+      <iframe
+        key={apiKey}
+        ref={frame}
+        src="/google-map.html"
+        title="Google photorealistic 3D map"
+        className="google-map-frame"
+        allow="fullscreen"
+      />
+      {status !== "loaded" && (
         <div className="map-message">
-          Loading Google photorealistic 3D tiles…
+          {error || "Loading Google photorealistic 3D map…"}
+          {error && (
+            <p>
+              Open Map settings to update the key or switch to the architectural
+              model.
+            </p>
+          )}
         </div>
       )}
-      {error && (
-        <div className="map-message">
-          {error}
-          <p>You can continue in the key-free architectural model.</p>
+      {status === "loaded" && (
+        <div className="google-map-hint">
+          Google 3D · Drag to explore · Click a location to inspect the concept
+          model
         </div>
       )}
-      <div className="google-attribution">
-        <strong>Google Maps</strong>
-        <span>{credits}</span>
-        <a
-          href="https://www.google.com/help/terms_maps/"
-          target="_blank"
-          rel="noreferrer"
-        >
-          Map terms
-        </a>
-      </div>
     </div>
+  );
+}
+export default function GoogleContext(props: Props) {
+  return props.renderer === "tiles" ? (
+    <Suspense
+      fallback={
+        <div className="map-message">Loading direct tile renderer…</div>
+      }
+    >
+      <GoogleTilesContext apiKey={props.apiKey} onInspect={props.onInspect} />
+    </Suspense>
+  ) : (
+    <JavaScriptMap key={props.apiKey} {...props} />
   );
 }
