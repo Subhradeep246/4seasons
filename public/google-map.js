@@ -2,6 +2,22 @@
 (() => {
   let started = false,
     failed = false;
+  let activeMap = null,
+    pendingTarget = null;
+  function flyTo(target) {
+    pendingTarget = target;
+    if (!activeMap) return;
+    const camera = {
+      center: { lat: target.lat, lng: target.lng, altitude: 0 },
+      range: 650,
+      tilt: 58,
+      heading: 335,
+    };
+    if (typeof activeMap.flyCameraTo === "function")
+      activeMap.flyCameraTo({ endCamera: camera, durationMillis: 1400 });
+    else activeMap.center = camera.center;
+    pendingTarget = null;
+  }
   const notify = (type, data = {}) =>
     parent.postMessage(
       { channel: "forma-map", type, ...data },
@@ -50,6 +66,8 @@
           notify("pick", { lat, lng });
       });
       document.getElementById("map").replaceChildren(map);
+      activeMap = map;
+      if (pendingTarget) flyTo(pendingTarget);
     } catch {
       fail(
         "Unable to load Google 3D. Check Maps JavaScript API access and browser support.",
@@ -61,10 +79,20 @@
       event.origin !== location.origin ||
       event.source !== parent ||
       event.data?.channel !== "forma-map" ||
-      event.data.type !== "configure" ||
-      started
+      !event.data
     )
       return;
+    if (event.data.type === "flyTo") {
+      if (
+        Number.isFinite(event.data.lat) &&
+        Number.isFinite(event.data.lng) &&
+        Math.abs(event.data.lat) <= 90 &&
+        Math.abs(event.data.lng) <= 180
+      )
+        flyTo({ lat: event.data.lat, lng: event.data.lng });
+      return;
+    }
+    if (event.data.type !== "configure" || started) return;
     const key = event.data.apiKey;
     if (typeof key !== "string" || !key.trim()) return;
     started = true;

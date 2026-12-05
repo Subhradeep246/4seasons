@@ -2123,3 +2123,28 @@ input[type="number"] {
   margin-top: 5px;
   color: #708765;
 }
+.address-search .search-submit {
+  color: var(--amber);
+  padding: 4px;
+  border-radius: 4px;
+}
+.search-results button.active,
+.search-results button[aria-selected="true"] {
+  background: #e4bd781a;
+  color: #f0d7a7;
+}
+.search-feedback > button {
+  width: auto;
+  margin: 0 12px 8px;
+  padding: 7px 12px;
+  background: #e1bf8420;
+  border: 1px solid #e1bf8440;
+}
+.search-results p {
+  line-height: 1.7;
+}
+@media (max-width: 700px) {
+  .brand > span {
+    font-size: 25px;
+  }
+}

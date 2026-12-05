@@ -100,7 +100,7 @@ test("full-screen atlas, building-matched model, multi-selection, simulation, sa
     .getByRole("button", { name: "Export scenario", exact: true })
     .click();
   expect((await download).suggestedFilename()).toBe(
-    "forma-1033197-retrofit.json",
+    "4seasons-1033197-retrofit.json",
   );
   await page.reload();
   await page

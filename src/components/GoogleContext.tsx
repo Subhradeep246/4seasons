@@ -4,15 +4,19 @@ export type GoogleRenderer = "javascript" | "tiles";
 type Props = {
   apiKey: string;
   renderer?: GoogleRenderer;
+  target?: [number, number];
   onInspect: (lat: number, lng: number) => void;
 };
-function JavaScriptMap({ apiKey, onInspect }: Props) {
+function JavaScriptMap({ apiKey, onInspect, target }: Props) {
   const frame = useRef<HTMLIFrameElement>(null),
     inspect = useRef(onInspect);
   inspect.current = onInspect;
+  const targetRef = useRef(target);
+  targetRef.current = target;
   const [status, setStatus] = useState("loading"),
     [error, setError] = useState("");
   useEffect(() => {
+    let hasLoaded = false;
     setStatus("loading");
     setError("");
     const timeout = window.setTimeout(() => {
@@ -35,9 +39,21 @@ function JavaScriptMap({ apiKey, onInspect }: Props) {
           window.location.origin,
         );
       if (data.type === "loaded") {
+        const firstLoad = !hasLoaded;
+        hasLoaded = true;
         clearTimeout(timeout);
         setStatus("loaded");
         setError("");
+        if (firstLoad && targetRef.current)
+          frame.current?.contentWindow?.postMessage(
+            {
+              channel: "forma-map",
+              type: "flyTo",
+              lng: targetRef.current[0],
+              lat: targetRef.current[1],
+            },
+            window.location.origin,
+          );
       }
       if (data.type === "error") {
         clearTimeout(timeout);
@@ -71,6 +87,13 @@ function JavaScriptMap({ apiKey, onInspect }: Props) {
       element?.removeEventListener("load", configure);
     };
   }, [apiKey]);
+  useEffect(() => {
+    if (target)
+      frame.current?.contentWindow?.postMessage(
+        { channel: "forma-map", type: "flyTo", lng: target[0], lat: target[1] },
+        window.location.origin,
+      );
+  }, [target]);
   return (
     <div className="google-context" data-map-status={status}>
       <iframe

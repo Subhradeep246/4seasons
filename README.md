@@ -1,4 +1,4 @@
-# Forma — The Retrofit Atlas
+# 4seasons — The Retrofit Atlas
 
 A map-first architectural workspace for exploring existing-building upgrades. Full-screen NYC building geometry, floating translucent controls, and a selected-building inspection model with selectable components.
 
@@ -15,7 +15,7 @@ The building atlas works without an API key. Its 44,503-building Manhattan-focus
 
 ## Explore
 
-- Click an extruded building or search a NYC address to open its inspection model.
+- Click an extruded building or search a NYC address to open its inspection model. Search uses prefix autocomplete with full-address fallback, supports Enter, arrow keys, clickable results, and a submit button, and shows empty/error/retry states. Valid locations without an available footprint move the map instead of opening a generic building.
 - The model follows that record's real footprint, orientation, courtyard holes, and recorded roof height. It is no longer a shared generic box.
 - Select individual facade segments, windows, roof, entry, foundation, and assumed systems. Single selection, multi-select, groups, expanded envelope, camera orbit/reset, and illustrative heat-loss colors are available.
 - Adjust inferred facade appearance, component condition, climate and energy tariffs. Compare three intervention strategies and combined whole-building estimates.
@@ -63,4 +63,6 @@ npm run test:e2e
 Tests cover geometry identity and height conversion, courtyard preservation, roof-equipment placement, changing component quantities, geometry-scaled energy estimates, combined upgrades, Google key scoping/errors/replacement, real map canvas picking, real component picking, translucent full-screen layout, scenario save/reload/export, climate sensitivity and mobile overflow.
 
 For live Google verification against a running preview with a configured key: `node tests/live-google.mjs`. It makes real Google requests and saves a screenshot; deterministic Google tests use a stub SDK. Build output is `dist/` for static hosting, and `.openai/hosting.json` retains the private Sites project identity. GitHub source runs independently of Sites.
+
+
 

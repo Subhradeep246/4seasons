@@ -62,6 +62,7 @@ import {
   type Policy,
 } from "./simulation";
 import type { GoogleRenderer } from "./components/GoogleContext";
+import { searchLocations, type SearchResult } from "./lib/locationSearch";
 const AtlasMap = lazy(() => import("./components/AtlasMap"));
 const GoogleContext = lazy(() => import("./components/GoogleContext"));
 type Saved = {
@@ -73,11 +74,6 @@ type Saved = {
   settings: Settings;
   selected: string[];
   policy: Policy;
-};
-type SearchResult = {
-  label: string;
-  coordinates: [number, number];
-  bin?: string;
 };
 const strategies: { id: Policy; name: string; tag: string }[] = [
   { id: "essential", name: "Essential", tag: "Lowest upfront cost" },
@@ -142,6 +138,10 @@ export default function App() {
     [query, setQuery] = useState(""),
     [results, setResults] = useState<SearchResult[]>([]),
     [searching, setSearching] = useState(false),
+    [searchOpen, setSearchOpen] = useState(false),
+    [searchError, setSearchError] = useState(""),
+    [activeResult, setActiveResult] = useState(0),
+    [searchKick, setSearchKick] = useState(0),
     [saved, setSaved] = useState<Saved[]>(readSaved),
     [toast, setToast] = useState(""),
     [mobilePanel, setMobilePanel] = useState<"building" | "retrofit" | null>(
@@ -149,7 +149,9 @@ export default function App() {
     );
   const request = useRef(0),
     notifyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
-    dialog = useRef<HTMLElement>(null);
+    dialog = useRef<HTMLElement>(null),
+    submitQuery = useRef<string | null>(null),
+    searchInput = useRef<HTMLInputElement>(null);
   const chosen = components.filter((c) => selected.includes(c.id)),
     plan = useMemo(
       () => makePlan(components, selected, policy, settings),
@@ -185,6 +187,7 @@ export default function App() {
     setMobilePanel("building");
     setQuery("");
     setResults([]);
+    setSearchOpen(false);
   }
   async function selectAt(
     lat: number,
@@ -223,6 +226,51 @@ export default function App() {
     } catch {
       notify("Building geometry could not load. Please retry.");
     }
+  }
+  async function chooseLocation(result: SearchResult) {
+    setSearchOpen(false);
+    submitQuery.current = null;
+    setResults([]);
+    setQuery("");
+    const token = ++request.current;
+    try {
+      const data = await loadAtlas();
+      if (token !== request.current) return;
+      const found = findBuilding(
+        data,
+        result.coordinates[0],
+        result.coordinates[1],
+        result.bin,
+      );
+      if (found) {
+        selectBuilding(found, result.label);
+        return;
+      }
+      setFlyTo(result.coordinates);
+      setView("map");
+      setModel(null);
+      setComponents([]);
+      setSelected([]);
+      setSimulated(false);
+      notify(
+        `${result.label} located. Building inspection is available for the atlas footprints.`,
+      );
+    } catch {
+      notify("Building data could not load. Please retry.");
+    }
+  }
+  function submitSearch() {
+    if (query.trim().length < 2) {
+      setSearchOpen(true);
+      return;
+    }
+    setSearchOpen(true);
+    if (results.length && !searching && !searchError) {
+      void chooseLocation(results[activeResult] || results[0]);
+      return;
+    }
+    submitQuery.current = query.trim();
+    setSearchKick((v) => v + 1);
   }
   function pick(id: string, modifier = false) {
     invalidate();
@@ -265,7 +313,7 @@ export default function App() {
       [
         JSON.stringify(
           {
-            project: "Forma building retrofit",
+            project: "4seasons building retrofit",
             building: {
               name: model.name,
               appearance: model.material,
@@ -295,7 +343,7 @@ export default function App() {
     const url = URL.createObjectURL(blob),
       a = document.createElement("a");
     a.href = url;
-    a.download = `forma-${model.bin}-retrofit.json`;
+    a.download = `4seasons-${model.bin}-retrofit.json`;
     a.click();
     URL.revokeObjectURL(url);
     notify("Building scenario exported");
@@ -322,53 +370,43 @@ export default function App() {
     }
   }
   useEffect(() => {
-    if (query.trim().length < 3) {
+    if (query.trim().length < 2) {
       setResults([]);
       setSearching(false);
+      setSearchError("");
       return;
     }
     const controller = new AbortController();
     setSearching(true);
-    const timer = setTimeout(async () => {
-      try {
-        const url = new URL("https://geosearch.planninglabs.nyc/v2/search");
-        url.search = new URLSearchParams({
-          text: query,
-          "focus.point.lat": "40.7484",
-          "focus.point.lon": "-73.9857",
-          "boundary.rect.min_lat": "40.68",
-          "boundary.rect.max_lat": "40.89",
-          "boundary.rect.min_lon": "-74.03",
-          "boundary.rect.max_lon": "-73.9",
-          size: "5",
-        }).toString();
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        if (!controller.signal.aborted)
-          setResults(
-            (data.features || []).map((f: any) => ({
-              label: f.properties.label || f.properties.name,
-              coordinates: f.geometry.coordinates,
-              bin: f.properties.addendum?.pad?.bin?.toString(),
-            })),
-          );
-      } catch {
-        if (!controller.signal.aborted) {
-          setResults([]);
-          notify(
-            "Address search is unavailable. You can still click any building on the map.",
-          );
+    setSearchError("");
+    const timer = setTimeout(
+      async () => {
+        try {
+          const matches = await searchLocations(query, controller.signal);
+          if (!controller.signal.aborted) {
+            setResults(matches);
+            setActiveResult(0);
+            if (submitQuery.current === query.trim() && matches.length) {
+              submitQuery.current = null;
+              void chooseLocation(matches[0]);
+            }
+          }
+        } catch {
+          if (!controller.signal.aborted) {
+            setResults([]);
+            setSearchError("Location search could not connect. Please retry.");
+          }
+        } finally {
+          if (!controller.signal.aborted) setSearching(false);
         }
-      } finally {
-        if (!controller.signal.aborted) setSearching(false);
-      }
-    }, 350);
+      },
+      submitQuery.current === query.trim() ? 0 : 300,
+    );
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query]);
+  }, [query, searchKick]);
   useEffect(() => {
     if (!modal) return;
     const prev = document.activeElement as HTMLElement | null,
@@ -445,6 +483,7 @@ export default function App() {
           >
             <GoogleContext
               apiKey={apiKey}
+              target={flyTo}
               renderer={renderer}
               onInspect={(lat, lng) => selectAt(lat, lng)}
             />
@@ -483,57 +522,141 @@ export default function App() {
         >
           <Box size={28} strokeWidth={1.4} />
           <span>
-            forma<span className="brand-period">.</span>
+            4seasons<span className="brand-period">.</span>
             <small>THE RETROFIT ATLAS</small>
           </span>
         </a>
-        <div className="address-search glass">
-          <Search size={18} />
+        <form
+          className="address-search glass"
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitSearch();
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget))
+              setSearchOpen(false);
+          }}
+        >
+          <button
+            type="submit"
+            className="search-submit"
+            aria-label="Search locations"
+            title="Search"
+          >
+            <Search size={18} />
+          </button>
           <input
+            ref={searchInput}
             aria-label="Search NYC address"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={searchOpen && !!query}
+            aria-controls="location-results"
+            aria-activedescendant={
+              results[activeResult]
+                ? `location-result-${activeResult}`
+                : undefined
+            }
+            autoComplete="off"
             placeholder="Find a New York address or landmark…"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              submitQuery.current = null;
+              setQuery(e.target.value);
+              setResults([]);
+              setActiveResult(0);
+              setSearchError("");
+              setSearching(e.target.value.trim().length >= 2);
+              setSearchOpen(true);
+            }}
+            onFocus={() => setSearchOpen(true)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setSearchOpen(true);
+                setActiveResult((i) =>
+                  results.length ? (i + 1) % results.length : 0,
+                );
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setActiveResult((i) =>
+                  results.length
+                    ? (i - 1 + results.length) % results.length
+                    : 0,
+                );
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setSearchOpen(false);
+                submitQuery.current = null;
+              }
+            }}
           />
           {query ? (
-            <button aria-label="Clear search" onClick={() => setQuery("")}>
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => {
+                setQuery("");
+                setResults([]);
+                setSearchError("");
+                submitQuery.current = null;
+                searchInput.current?.focus();
+              }}
+            >
               <X size={16} />
             </button>
           ) : (
             <kbd>NYC</kbd>
           )}
-          {(results.length > 0 || searching) && (
-            <div
-              className="search-results glass"
-              role="listbox"
-              aria-label="Address results"
-            >
-              {searching ? (
-                <p>Searching NYC addresses…</p>
-              ) : (
-                results.map((r, i) => (
+          {searchOpen && !!query.trim() && (
+            <div className="search-results glass">
+              {query.trim().length < 2 ? (
+                <p>Type at least 2 characters to search NYC locations.</p>
+              ) : searching ? (
+                <p role="status">Searching NYC locations…</p>
+              ) : searchError ? (
+                <div className="search-feedback">
+                  <p role="alert">{searchError}</p>
                   <button
-                    role="option"
-                    aria-selected="false"
-                    key={i}
-                    onClick={() =>
-                      selectAt(
-                        r.coordinates[1],
-                        r.coordinates[0],
-                        r.bin,
-                        r.label,
-                      )
-                    }
+                    type="button"
+                    onClick={() => setSearchKick((v) => v + 1)}
                   >
-                    <MapPin size={16} />
-                    <span>{r.label}</span>
-                    <ChevronRight size={14} />
+                    Retry search
                   </button>
-                ))
+                </div>
+              ) : results.length ? (
+                <div
+                  role="listbox"
+                  id="location-results"
+                  aria-label="Address results"
+                >
+                  {results.map((r, i) => (
+                    <button
+                      type="button"
+                      role="option"
+                      id={`location-result-${i}`}
+                      aria-selected={activeResult === i}
+                      className={activeResult === i ? "active" : ""}
+                      key={i}
+                      onMouseEnter={() => setActiveResult(i)}
+                      onClick={() => void chooseLocation(r)}
+                    >
+                      <MapPin size={16} />
+                      <span>{r.label}</span>
+                      <ChevronRight size={14} />
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p role="status">
+                  No matching NYC locations. Try a street address or a more
+                  complete landmark name.
+                </p>
               )}
             </div>
           )}
-        </div>
+        </form>
         <nav className="header-actions glass">
           <button
             aria-label="Saved scenarios"
