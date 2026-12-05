@@ -162,9 +162,9 @@ test("physical inspection mesh picking highlights an individual facade, window o
     .getByRole("button", { name: "Building atlas", exact: true })
     .click();
   await page.getByRole("button", { name: "Explore an example" }).click();
-  await expect(page.locator(".inspection-stage canvas")).toBeVisible();
+  await expect(page.locator(".atlas-map canvas")).toBeVisible();
   await page.waitForTimeout(1500);
-  const canvas = page.locator(".inspection-stage canvas"),
+  const canvas = page.locator(".atlas-map canvas"),
     b = await canvas.boundingBox();
   let picked = false;
   for (const y of [0.45, 0.5, 0.55, 0.6]) {

@@ -584,8 +584,7 @@ input[type="number"] {
   position: absolute;
   inset: 0;
   z-index: 3;
-  background: radial-gradient(ellipse at 50% 40%, #182521ed, #0b1513f2 75%);
-  backdrop-filter: blur(8px);
+  pointer-events: none;
 }
 .inspection-stage > div {
   position: absolute !important;

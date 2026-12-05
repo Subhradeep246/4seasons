@@ -3,25 +3,42 @@ import * as maplibregl from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { loadAtlas, type Footprint } from "../lib/buildings";
+import { InspectionLayer } from "../lib/inspectionLayer";
+import type { InspectionState } from "../lib/inspectionMesh";
 maplibregl.setWorkerUrl(workerUrl);
 type Props = {
+  active: boolean;
   onSelect: (feature: Footprint, name?: string) => void;
   selectedBin?: string;
   flyTo?: [number, number];
   onReady?: (count: number) => void;
+  inspection: InspectionState | null;
+  onComponent: (id: string, multi: boolean) => void;
+  reset: number;
 };
 export default function AtlasMap({
+  active,
   onSelect,
   selectedBin,
   flyTo,
   onReady,
+  inspection,
+  onComponent,
+  reset,
 }: Props) {
   const container = useRef<HTMLDivElement>(null),
     mapRef = useRef<maplibregl.Map | null>(null),
     pick = useRef(onSelect),
     ready = useRef(onReady),
     [error, setError] = useState(""),
-    [count, setCount] = useState(0);
+    [count, setCount] = useState(0),
+    inspectionRef = useRef(inspection),
+    componentPick = useRef(onComponent),
+    layer = useRef<InspectionLayer | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  inspectionRef.current = inspection;
+  componentPick.current = onComponent;
   pick.current = onSelect;
   ready.current = onReady;
   useEffect(() => {
@@ -59,6 +76,7 @@ export default function AtlasMap({
             id: "base",
             type: "raster",
             source: "osm",
+            layout: { visibility: activeRef.current ? "visible" : "none" },
             paint: { "raster-opacity": 0.2, "raster-saturation": -1 },
           },
         ],
@@ -128,6 +146,10 @@ export default function AtlasMap({
             "line-opacity": 0.9,
           },
         });
+        const meshLayer = new InspectionLayer((id, multi) => componentPick.current(id, multi));
+        layer.current = meshLayer;
+        map.addLayer(meshLayer);
+        if (inspectionRef.current) meshLayer.update(inspectionRef.current);
         const markRendered = () => {
           if (
             !dead &&
@@ -141,8 +163,9 @@ export default function AtlasMap({
           }
         };
         map.on("render", markRendered);
-        map.on("click", "building-extrusions", (event) => {
-          const f = event.features?.[0];
+        map.on("click", (event) => {
+          if (meshLayer.pick(event.point, event.originalEvent.shiftKey || event.originalEvent.ctrlKey || event.originalEvent.metaKey)) return;
+          const f = map.queryRenderedFeatures(event.point, { layers: ["building-extrusions"] })[0];
           if (!f) return;
           const match = data.features.find(
             (b) => String(b.properties.bin) === String(f.properties.bin),
@@ -166,11 +189,22 @@ export default function AtlasMap({
       dead = true;
       map.remove();
       mapRef.current = null;
+      layer.current = null;
     };
   }, []);
   useEffect(() => {
+    const map=mapRef.current;
+    if(map?.getLayer("base")) map.setLayoutProperty("base","visibility",active?"visible":"none");
+  },[active,count]);
+  useEffect(() => {
+    layer.current?.update(inspection);
     const map = mapRef.current;
-    if (!map || !count) return;
+    if (!map?.getLayer("building-extrusions")) return;
+    map.setFilter("building-extrusions", inspection ? ["!=", ["to-string", ["get", "bin"]], inspection.model.bin] : null);
+  }, [inspection, count]);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !count || !map.isStyleLoaded() || !map.getSource("buildings")) return;
     if (selectedBin) {
       map.setFeatureState(
         { source: "buildings", id: Number(selectedBin) },
@@ -182,8 +216,9 @@ export default function AtlasMap({
         Number(selectedBin),
       ]);
     }
+    else map.setFilter("building-outline", ["==", ["get", "bin"], -1]);
     return () => {
-      if (selectedBin && map.getSource("buildings"))
+      if (selectedBin && map.isStyleLoaded() && map.getSource("buildings"))
         map.setFeatureState(
           { source: "buildings", id: Number(selectedBin) },
           { selected: false },
@@ -191,7 +226,7 @@ export default function AtlasMap({
     };
   }, [selectedBin, count]);
   useEffect(() => {
-    if (flyTo)
+    if (flyTo && !inspectionRef.current)
       mapRef.current?.flyTo({
         center: flyTo,
         zoom: 17,
@@ -199,8 +234,18 @@ export default function AtlasMap({
         duration: 1400,
       });
   }, [flyTo]);
+  const focusedBin = inspection?.model.bin;
+  useEffect(() => {
+    const map = mapRef.current, model = inspectionRef.current?.model;
+    if (!map || !count) return;
+    if (!model) { if (flyTo) map.easeTo({ zoom: 16.4, duration: 1000 }); return; }
+    const size = Math.max(model.width, model.depth, model.height * .8);
+    const usableWidth = Math.max(280, map.getCanvas().clientWidth - (innerWidth > 900 ? 700 : 40));
+    const zoom = Math.max(14, Math.min(20, Math.log2(40075016.686 * Math.cos(model.center[1] * Math.PI / 180) * Math.min(usableWidth, innerHeight * .6) / (512 * size * .9))));
+    map.flyTo({ center: model.center, zoom, pitch: 62, bearing: -25, duration: 1400 });
+  }, [focusedBin, reset, count]);
   return (
-    <div className="atlas-map" data-atlas-ready={!!count}>
+    <div className="atlas-map" data-atlas-ready={!!count} data-inspection-bin={focusedBin || ""}>
       <div ref={container} className="atlas-surface" />
       {!count && !error && (
         <div className="map-loading">

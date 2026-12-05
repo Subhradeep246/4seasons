@@ -68,9 +68,9 @@ test("Google key replacement and map clicks resolve actual NYC geometry", async 
   );
   const inspectionFrame = await page.locator("iframe").elementHandle();
   expect(await inspectionFrame!.evaluate((el) => el.isConnected)).toBe(true);
-  await expect(page.locator("iframe")).toBeHidden();
+  await expect(page.locator("iframe")).toBeVisible();
   await page
-    .getByRole("button", { name: "Return to the city", exact: true })
+    .locator(".back-map")
     .click();
   await expect(page.locator("iframe")).toBeVisible();
   expect(requests).toBe(initialRequests + 2);

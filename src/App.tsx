@@ -38,7 +38,6 @@ import {
   Compass,
   Globe2,
 } from "lucide-react";
-import BuildingScene from "./components/BuildingScene";
 import {
   createBuildingModel,
   findBuilding,
@@ -65,6 +64,7 @@ import type { GoogleRenderer } from "./components/GoogleContext";
 import { searchLocations, type SearchResult } from "./lib/locationSearch";
 const AtlasMap = lazy(() => import("./components/AtlasMap"));
 const GoogleContext = lazy(() => import("./components/GoogleContext"));
+const EMPTY_PLAN = {};
 type Saved = {
   appearance?: BuildingModel["material"];
   name: string;
@@ -164,6 +164,9 @@ export default function App() {
     avg = chosen.length
       ? Math.round(chosen.reduce((n, c) => n + c.condition, 0) / chosen.length)
       : 0;
+  const inspection = useMemo(() => view === "inspect" && model ? {
+    model, selected, explode, thermal, plan: simulated && preview ? plan : EMPTY_PLAN,
+  } : null, [view, model, selected, explode, thermal, simulated, preview, plan]);
   function notify(text: string) {
     clearTimeout(notifyTimer.current);
     setToast(text);
@@ -457,26 +460,30 @@ export default function App() {
       data-mobile-panel={mobilePanel || "none"}
     >
       <div
-        className={`map-layer ${mapMode === "google" && view === "map" ? "map-concealed" : ""}`}
+        className={`map-layer ${mapMode === "google" ? "map-concealed" : ""}`}
       >
         <SceneBoundary>
           <Suspense
             fallback={<div className="map-loading">Preparing the city…</div>}
           >
             <AtlasMap
+              active={mapMode === "atlas"}
               onSelect={selectBuilding}
-              selectedBin={model?.bin}
-              flyTo={flyTo}
+              selectedBin={mapMode === "atlas" ? model?.bin : undefined}
+              flyTo={mapMode === "atlas" ? flyTo : undefined}
               onReady={setAtlasCount}
+              inspection={mapMode === "atlas" ? inspection : null}
+              onComponent={pick}
+              reset={reset}
             />
           </Suspense>
         </SceneBoundary>
       </div>
       {apiKey && (
         <div
-          className={`map-layer google-layer ${mapMode !== "google" || view !== "map" ? "map-concealed" : ""}`}
-          inert={mapMode !== "google" || view !== "map"}
-          aria-hidden={mapMode !== "google" || view !== "map"}
+          className={`map-layer google-layer ${mapMode !== "google" ? "map-concealed" : ""}`}
+          inert={mapMode !== "google"}
+          aria-hidden={mapMode !== "google"}
         >
           <Suspense
             fallback={<div className="map-loading">Connecting Google 3D…</div>}
@@ -486,6 +493,9 @@ export default function App() {
               target={flyTo}
               renderer={renderer}
               onInspect={(lat, lng) => selectAt(lat, lng)}
+              inspection={inspection}
+              onComponent={pick}
+              reset={reset}
             />
           </Suspense>
         </div>
@@ -496,19 +506,7 @@ export default function App() {
           data-building-bin={model.bin}
           data-building-height={model.height.toFixed(2)}
           data-building-edges={model.edges.length}
-        >
-          <SceneBoundary>
-            <BuildingScene
-              model={model}
-              selected={selected}
-              onSelect={pick}
-              explode={explode}
-              thermal={thermal}
-              plan={simulated && preview ? plan : {}}
-              reset={reset}
-            />
-          </SceneBoundary>
-        </div>
+        />
       )}
       <div className="map-vignette" />
       <header className="floating-header">
@@ -683,7 +681,6 @@ export default function App() {
           className={mapMode === "atlas" ? "active" : ""}
           onClick={() => {
             setMapMode("atlas");
-            setView("map");
           }}
         >
           <Layers3 size={15} /> Building atlas
@@ -693,7 +690,6 @@ export default function App() {
           onClick={() => {
             if (apiKey) {
               setMapMode("google");
-              setView("map");
             } else setModal("maps");
           }}
         >
@@ -704,7 +700,7 @@ export default function App() {
             className="model-mode active"
             onClick={() => setView("inspect")}
           >
-            <Box size={15} /> Inspection
+            <Box size={15} /> Building focus
           </button>
         )}
       </div>
@@ -712,7 +708,7 @@ export default function App() {
         <span className="status-dot" />
         <span>
           {view === "inspect"
-            ? "FOOTPRINT-MATCHED MODEL"
+            ? "BUILDING FOCUSED IN 3D MAP"
             : mapMode === "google"
               ? "GOOGLE PHOTOREALISTIC 3D"
               : `${atlasCount ? atlasCount.toLocaleString() : "44,503"} NYC BUILDINGS`}
@@ -813,8 +809,8 @@ export default function App() {
           >
             {view === "inspect" ? <Compass size={16} /> : <Box size={16} />}{" "}
             {view === "inspect"
-              ? "Return to the city"
-              : "Inspect building components"}
+              ? "Exit building focus"
+              : "Focus building components"}
           </button>
           {view === "inspect" && (
             <label className="appearance-control">
@@ -1166,13 +1162,13 @@ export default function App() {
             <ThermometerSun size={18} />
           </button>
           <button
-            aria-label="Return to map"
-            title="Return to map"
+            aria-label="Exit building focus"
+            title="Exit building focus"
             onClick={() => setView("map")}
           >
             <Maximize2 size={18} />
           </button>
-          <span>DRAG TO ORBIT · SCROLL TO ZOOM</span>
+          <span>DRAG TO PAN · RIGHT-DRAG TO ORBIT · SCROLL TO ZOOM</span>
         </div>
       )}
       {model && (
